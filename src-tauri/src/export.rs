@@ -1165,6 +1165,7 @@ mod tests {
             ],
             usage: crate::models::SessionUsage::default(),
             usage_breakdown: crate::models::UsageBreakdown::default(),
+            spawn_calls: Vec::new(),
         };
 
         // 不含工具：纯工具消息整条消失
@@ -1257,6 +1258,7 @@ mod tests {
                 ..Default::default()
             },
             usage_breakdown: crate::models::UsageBreakdown::default(),
+            spawn_calls: Vec::new(),
         }
     }
 
@@ -1462,6 +1464,7 @@ mod tests {
             ],
             usage: SessionUsage::default(),
             usage_breakdown: crate::models::UsageBreakdown::default(),
+            spawn_calls: Vec::new(),
         };
 
         let with_tools = build_conversation_markdown(&detail, true, Lang::Zh);

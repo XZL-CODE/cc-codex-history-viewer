@@ -357,6 +357,7 @@ pub fn parse_transcript_detail_with_limit(
         messages,
         usage: SessionUsage::default(),
         usage_breakdown: UsageBreakdown::default(),
+        spawn_calls: Vec::new(),
     })
 }
 
@@ -525,6 +526,10 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
         started_at = 0;
     }
     models.sort();
+    let subagent_info = parent_session_id.is_some().then(|| parser::SubagentInfo {
+        id: session_id.clone(),
+        ..parser::SubagentInfo::default()
+    });
     let result = ConvFileResult {
         agent: Agent::Antigravity,
         path: path.to_path_buf(),
@@ -536,6 +541,7 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
         models,
         is_subagent: parent_session_id.is_some(),
         parent_session_id,
+        subagent_info,
         project_hash: None,
         started_at,
         ended_at,

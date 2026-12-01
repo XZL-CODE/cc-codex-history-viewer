@@ -1,10 +1,12 @@
 //! Detail-view usage: price each call the transcript carries, flag the calls another session
-//! owns (fork/resume copies), and split the session's attributed calls by call and by model.
+//! owns (fork/resume copies), and split the session's attributed calls by call, by model and
+//! by sub-agent.
 
 use crate::models::{
-    ConversationDetail, CostParts, NormalizedUsage, SessionModelUsage, UsageBreakdown, UsageCall,
+    ConversationDetail, CostParts, NormalizedUsage, SessionModelUsage, SpawnCall, SpawnCard,
+    SubagentUsage, UsageBreakdown, UsageCall,
 };
-use crate::parser::UsageEntry;
+use crate::parser::{SubagentInfo, UsageEntry};
 use crate::pricing;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -37,7 +39,10 @@ struct ModelAggregate {
 /// Fill `detail.usage_breakdown`, and each message's `usage.est_cost_usd` / `attributed`, from
 /// the calls the index attributes to the session (`AppIndex::session_calls`). Token sums over
 /// the breakdown equal `detail.usage`; costs cover known-price models only, as everywhere else.
-pub fn attach_usage_breakdown(detail: &mut ConversationDetail, calls: &[(&UsageEntry, bool)]) {
+pub fn attach_usage_breakdown(
+    detail: &mut ConversationDetail,
+    calls: &[(&UsageEntry, Option<&SubagentInfo>)],
+) {
     let agent = detail.agent;
     let owned: HashSet<&str> = calls
         .iter()
@@ -60,6 +65,7 @@ pub fn attach_usage_breakdown(detail: &mut ConversationDetail, calls: &[(&UsageE
     let mut cost_parts = CostParts::default();
     let mut est_cost_no_cache_usd = 0.0;
     let mut timeline = Vec::with_capacity(calls.len());
+    let mut by_subagent: BTreeMap<&str, (&SubagentInfo, ModelAggregate)> = BTreeMap::new();
     for (entry, subagent) in calls {
         let parts = pricing::estimate_cost_parts(agent, &entry.model, entry.usage);
         let no_cache = pricing::estimate_cost_without_cache(agent, &entry.model, entry.usage);
@@ -77,6 +83,17 @@ pub fn attach_usage_breakdown(detail: &mut ConversationDetail, calls: &[(&UsageE
             }
             _ => aggregate.unpriced = true,
         }
+        if let Some(info) = subagent {
+            let (_, row) = by_subagent
+                .entry(info.id.as_str())
+                .or_insert_with(|| (info, ModelAggregate::default()));
+            row.calls += 1;
+            row.usage.add_assign(entry.usage);
+            match parts {
+                Some(parts) => row.cost += parts.total(),
+                None => row.unpriced = true,
+            }
+        }
         timeline.push(UsageCall {
             call_key: entry.dedup_key.clone(),
             timestamp: entry.timestamp,
@@ -84,7 +101,7 @@ pub fn attach_usage_breakdown(detail: &mut ConversationDetail, calls: &[(&UsageE
             usage: entry.usage,
             effort: entry.effort.clone(),
             est_cost_usd: parts.map(CostParts::total),
-            subagent: *subagent,
+            subagent: subagent.is_some(),
         });
     }
 
@@ -114,13 +131,56 @@ pub fn attach_usage_breakdown(detail: &mut ConversationDetail, calls: &[(&UsageE
             })
     });
 
+    let mut by_subagent: Vec<SubagentUsage> = by_subagent
+        .into_values()
+        .map(|(info, row)| SubagentUsage {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            kind: info.kind.clone(),
+            calls: row.calls,
+            usage: row.usage,
+            total_tokens_including_cache: row.usage.total_tokens_including_cache(),
+            est_cost_usd: (!row.unpriced).then_some(row.cost),
+            card: spawn_card(&detail.spawn_calls, info),
+        })
+        .collect();
+    by_subagent.sort_by(|left, right| {
+        right
+            .total_tokens_including_cache
+            .cmp(&left.total_tokens_including_cache)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+
     detail.usage_breakdown = UsageBreakdown {
         calls: timeline,
         by_model,
         cost_parts,
         est_cost_no_cache_usd,
         unattributed_calls,
+        by_subagent,
     };
+}
+
+/// The tool card that started a sub-agent: the one spawn call whose recorded keys name it.
+/// None when no call, or more than one, does.
+fn spawn_card(spawn_calls: &[SpawnCall], info: &SubagentInfo) -> Option<SpawnCard> {
+    let same = |left: &Option<String>, right: Option<&String>| {
+        left.as_ref().is_some_and(|left| Some(left) == right)
+    };
+    let mut matches = spawn_calls.iter().filter(|call| {
+        info.spawn_tool_use_id.as_ref() == Some(&call.tool_use_id)
+            || same(&call.workflow_run_id, info.workflow_run_id.as_ref())
+            || same(&call.agent_id, Some(&info.id))
+            || same(&call.task_name, info.agent_path.as_ref())
+    });
+    let first = matches.next()?;
+    if matches.any(|other| other.tool_use_id != first.tool_use_id) {
+        return None;
+    }
+    Some(SpawnCard {
+        message_uuid: first.message_uuid.clone(),
+        block_index: first.block_index,
+    })
 }
 
 #[cfg(test)]
@@ -207,6 +267,7 @@ mod tests {
             messages,
             usage: SessionUsage::default(),
             usage_breakdown: UsageBreakdown::default(),
+            spawn_calls: Vec::new(),
         }
     }
 
@@ -229,10 +290,14 @@ mod tests {
             entry("c", "mystery-model", 20, c),
             entry("d", SONNET, 30, d),
         ];
-        let calls: Vec<(&UsageEntry, bool)> = vec![
-            (&index_calls[0], false),
-            (&index_calls[1], false),
-            (&index_calls[2], true),
+        let helper = SubagentInfo {
+            id: "helper".to_string(),
+            ..SubagentInfo::default()
+        };
+        let calls: Vec<(&UsageEntry, Option<&SubagentInfo>)> = vec![
+            (&index_calls[0], None),
+            (&index_calls[1], None),
+            (&index_calls[2], Some(&helper)),
         ];
         attach_usage_breakdown(&mut detail, &calls);
 
@@ -303,6 +368,67 @@ mod tests {
     }
 
     #[test]
+    fn sub_agent_rows_sum_their_calls_and_link_only_an_unambiguous_spawn_call() {
+        const SONNET: &str = "claude-sonnet-4-5-20250929";
+        let index_calls = [
+            entry("1", SONNET, 10, usage(100, 0, 10)),
+            entry("2", SONNET, 20, usage(200, 0, 10)),
+            entry("3", "mystery-model", 30, usage(500, 0, 10)),
+            entry("4", SONNET, 40, usage(10, 0, 10)),
+        ];
+        let solo = SubagentInfo {
+            id: "solo".to_string(),
+            agent_path: Some("/root/solo".to_string()),
+            ..SubagentInfo::default()
+        };
+        let twin = SubagentInfo {
+            id: "twin".to_string(),
+            agent_path: Some("/root/twin".to_string()),
+            ..SubagentInfo::default()
+        };
+        let calls: Vec<(&UsageEntry, Option<&SubagentInfo>)> = vec![
+            (&index_calls[0], Some(&solo)),
+            (&index_calls[1], Some(&solo)),
+            (&index_calls[2], Some(&twin)),
+            (&index_calls[3], None),
+        ];
+        let spawn = |id: &str, task_name: &str| SpawnCall {
+            message_uuid: format!("message-{id}"),
+            block_index: 2,
+            tool_use_id: id.to_string(),
+            task_name: Some(task_name.to_string()),
+            ..SpawnCall::default()
+        };
+        let mut detail = detail(Vec::new());
+        detail.spawn_calls = vec![
+            spawn("a", "/root/solo"),
+            spawn("b", "/root/twin"),
+            spawn("c", "/root/twin"),
+        ];
+        attach_usage_breakdown(&mut detail, &calls);
+
+        let rows = &detail.usage_breakdown.by_subagent;
+        assert_eq!(rows.len(), 2, "the session's own call has no row");
+        assert_eq!(rows[0].id, "twin", "most tokens first");
+        assert_eq!(
+            rows[0].est_cost_usd, None,
+            "an unpriced call leaves the row unpriced"
+        );
+        assert_eq!(rows[0].card, None, "two spawn calls name it: no guess");
+        assert_eq!(rows[1].id, "solo");
+        assert_eq!(rows[1].calls, 2);
+        assert_eq!(rows[1].total_tokens_including_cache, 320);
+        assert!(rows[1].est_cost_usd.is_some());
+        assert_eq!(
+            rows[1].card,
+            Some(SpawnCard {
+                message_uuid: "message-a".to_string(),
+                block_index: 2,
+            })
+        );
+    }
+
+    #[test]
     fn splits_each_model_by_effort_and_keeps_a_models_rows_together() {
         const OPUS: &str = "claude-opus-4-5-20251101";
         const SONNET: &str = "claude-sonnet-4-5-20250929";
@@ -314,8 +440,8 @@ mod tests {
             entry_at("5", OPUS, Some("custom"), usage(10, 0, 10)),
             entry_at("6", OPUS, Some("xhigh"), usage(3_000, 0, 10)),
         ];
-        let calls: Vec<(&UsageEntry, bool)> =
-            index_calls.iter().map(|entry| (entry, false)).collect();
+        let calls: Vec<(&UsageEntry, Option<&SubagentInfo>)> =
+            index_calls.iter().map(|entry| (entry, None)).collect();
         let mut detail = detail(Vec::new());
         attach_usage_breakdown(&mut detail, &calls);
 

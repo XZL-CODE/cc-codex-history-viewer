@@ -40,3 +40,4 @@ Codex 的子代理（Ultra 主动派生、`spawn_agent`、`/review`、自动审�
 ## Related notes
 
 - [对话详情的 Token 用量明细](../implemented/2026-09-28-conversation-usage-breakdown.md)
+- [用量明细按子代理拆分](./2026-12-01-subagent-usage-breakdown.md)

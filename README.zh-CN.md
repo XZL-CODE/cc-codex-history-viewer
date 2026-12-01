@@ -203,6 +203,8 @@ cacheRead / (uncachedInput + cacheRead)
 
 对话详情页的「Token 用量明细」面板与这套归属完全同源：索引记住每条唯一调用属于哪个会话，详情按此列出本会话的全部调用（含子代理文件里的调用），按调用与按模型的 Token 之和都等于页头的会话总量。每条助手消息上的用量标签来自该记录自身：Claude 一次调用按内容块拆成多条记录，只有首条带用量；Codex 的 `token_count` 事件归到它前面最近一条模型输出的消息（工具结果不算）。由 resume/fork 复制进来、已计入原会话的调用会灰显标注，不计入本会话的任何数字。缓存节省 = 全部输入按非缓存价计的成本 − 估算成本，缓存写多于读时为负。
 
+有子代理的会话另有「按子代理」表：每个子代理文件一行（Claude 的 `subagents/**/agent-<id>.jsonl`、Codex 的子代理 rollout、Antigravity / Gemini CLI 的子代理会话），显示名称、类型、调用次数、Token、估算成本和占会话总量的比例，按 Token 从多到少排序，超过 10 行时折叠其余。名称和类型取记录里的原值：Claude 读 `agent-<id>.meta.json` 的 `description` 与 `agentType`，Codex 读 `agent_nickname` 与 `agent_role`（或 `review` 等来源），都没有时显示子代理 ID。对话里派出子代理的工具卡片显示它的 Token 与成本，点击表里的行跳到这张卡片。卡片按记录对应：Claude Agent / Task 工具结果的 `agentId` 或 `meta.json` 的 `toolUseId`，Workflow 工具结果的 `runId`（卡片显示这次 run 全部子代理的合计），Codex `spawn_agent` 输出的 `agent_id`（多代理 V1）或与子代理 `agent_path` 相同的 `task_name`（V2）。没有调用对应的子代理和嵌套子代理只出现在表里。调用图、大纲每轮数字和消息用量标签仍不含子代理。设计决定见 [Agent Note：用量明细按子代理拆分](.agents/notes/proposed/2026-12-01-subagent-usage-breakdown.md)。
+
 面板也显示每次调用的推理档位，取记录里的原值（`low` / `medium` / `high` / `xhigh` / `max`，Codex 还有 `minimal`）：Claude Code 读助手记录顶层的 `perTurnEffort`，缺失时用 `effort`；Codex 读每轮 `turn_context.effort`，同一轮的调用共用。旧版本的记录没有档位，显示「未记录」，不推测默认值。Antigravity 的记录也没有档位字段，档位写在模型名里（如 `gemini-3.8-flash-low`），模型名照原样显示。档位出现在消息用量标签与调用图的悬停、输出卡片（多档位时列出各档位调用次数，含子代理），按模型表在同一模型下按档位分行。档位不参与成本估算。设计决定见 [Agent Note：用量明细显示推理档位](.agents/notes/implemented/2026-11-19-usage-reasoning-effort.md)。
 
 ## 成本说明
@@ -215,7 +217,7 @@ Claude 缓存写按 5 分钟档（输入价 ×1.25）与 1 小时档（输入价
 
 ## 增量缓存
 
-索引缓存 schema 为 **v8**（v8 改用不含行时间戳的 Codex 调用指纹，并把旧版 Codex 子代理关联到根会话，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
+索引缓存 schema 为 **v9**（v9 为每条调用记下它来自哪个子代理文件，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
 
 缓存写在本应用的系统数据目录，不写入 `~/.claude` 或 `~/.codex`。缓存是本地派生数据，可能含解析后的 Prompt、消息摘要和用量；它与原始历史一样应按敏感数据保护。
 

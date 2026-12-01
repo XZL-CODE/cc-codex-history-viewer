@@ -1,7 +1,7 @@
 //! Agent-aware incremental index construction and aggregation.
 
 use crate::models::*;
-use crate::parser::{self, ConvFileResult, RawPrompt, UsageEntry};
+use crate::parser::{self, ConvFileResult, RawPrompt, SubagentInfo, UsageEntry};
 use crate::pricing;
 use crate::state::DataPaths;
 use crate::{antigravity_parser, codex_parser, gemini_parser};
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEDUP_WINDOW_MS: i64 = 5 * 60 * 1000;
-const CACHE_VERSION: u32 = 8;
+const CACHE_VERSION: u32 = 9;
 
 pub struct AppIndex {
     pub prompts: Vec<PromptEntry>,
@@ -64,8 +64,13 @@ impl AppIndex {
     }
 
     /// Every call attributed to one session in `usage_events` order (by timestamp), each with
-    /// whether it came from a sub-agent's file. Adds up to `session_usage`.
-    pub fn session_calls(&self, agent: Agent, session_id: &str) -> Vec<(&UsageEntry, bool)> {
+    /// the sub-agent whose file it came from (`None` for the session's own). Adds up to
+    /// `session_usage`.
+    pub fn session_calls(
+        &self,
+        agent: Agent,
+        session_id: &str,
+    ) -> Vec<(&UsageEntry, Option<&SubagentInfo>)> {
         self.usage_ownership
             .calls(&self.usage_events, agent, session_id)
     }
@@ -76,20 +81,37 @@ impl AppIndex {
 pub struct UsageOwnership {
     /// Parallel to `usage_events`: index into `sessions`.
     owner: Vec<u32>,
-    /// Parallel to `usage_events`: the event came from a sub-agent's file.
-    subagent: Vec<bool>,
+    /// Parallel to `usage_events`: index into `subagents` of the sub-agent file the event came
+    /// from, `u32::MAX` for the owning session's own file.
+    subagent: Vec<u32>,
     sessions: Vec<(Agent, String)>,
     session_slots: HashMap<(Agent, String), u32>,
+    subagents: Vec<SubagentInfo>,
+    subagent_slots: HashMap<(Agent, String), u32>,
 }
 
 impl UsageOwnership {
     fn new(events: usize) -> Self {
         Self {
             owner: vec![u32::MAX; events],
-            subagent: vec![false; events],
+            subagent: vec![u32::MAX; events],
             sessions: Vec::new(),
             session_slots: HashMap::new(),
+            subagents: Vec::new(),
+            subagent_slots: HashMap::new(),
         }
+    }
+
+    /// Slot of a sub-agent file, keyed by its id; copies of one file share the first one's.
+    fn subagent_slot(&mut self, agent: Agent, info: SubagentInfo) -> u32 {
+        let key = (agent, info.id.clone());
+        if let Some(slot) = self.subagent_slots.get(&key) {
+            return *slot;
+        }
+        let slot = self.subagents.len() as u32;
+        self.subagents.push(info);
+        self.subagent_slots.insert(key, slot);
+        slot
     }
 
     fn slot(&mut self, agent: Agent, session_id: &str) -> u32 {
@@ -104,13 +126,13 @@ impl UsageOwnership {
     }
 
     /// The entries of `events` (the list this ownership was built for) one session owns, in
-    /// list order, each with its sub-agent flag.
+    /// list order, each with the sub-agent it came from.
     pub fn calls<'a>(
-        &self,
+        &'a self,
         events: &'a [UsageEntry],
         agent: Agent,
         session_id: &str,
-    ) -> Vec<(&'a UsageEntry, bool)> {
+    ) -> Vec<(&'a UsageEntry, Option<&'a SubagentInfo>)> {
         let Some(slot) = self.session_slots.get(&(agent, session_id.to_string())) else {
             return Vec::new();
         };
@@ -118,7 +140,10 @@ impl UsageOwnership {
             .iter()
             .enumerate()
             .filter(|(_, owner)| *owner == slot)
-            .filter_map(|(index, _)| events.get(index).map(|event| (event, self.subagent[index])))
+            .filter_map(|(index, _)| {
+                let subagent = self.subagents.get(self.subagent[index] as usize);
+                events.get(index).map(|event| (event, subagent))
+            })
             .collect()
     }
 }
@@ -1356,6 +1381,18 @@ fn attribute_session_usage(
     for result in ordered {
         let owner = owner_session_id(result, &codex_links);
         let slot = ownership.slot(result.agent, &owner);
+        let subagent_slot = if result.is_subagent {
+            let info = result
+                .subagent_info
+                .clone()
+                .unwrap_or_else(|| SubagentInfo {
+                    id: result.session_id.clone(),
+                    ..SubagentInfo::default()
+                });
+            ownership.subagent_slot(result.agent, info)
+        } else {
+            u32::MAX
+        };
         for event in &result.usage_entries {
             let Some(&index) = positions.get(&(event.agent, event.dedup_key.as_str())) else {
                 continue;
@@ -1364,7 +1401,7 @@ fn attribute_session_usage(
                 continue;
             }
             ownership.owner[index] = slot;
-            ownership.subagent[index] = result.is_subagent;
+            ownership.subagent[index] = subagent_slot;
             let cost = pricing::estimate_cost(event.agent, &event.model, event.usage);
             aggregates
                 .entry((result.agent, owner.clone()))
@@ -1768,6 +1805,7 @@ mod tests {
             models: vec!["claude-sonnet-4-5".to_string()],
             is_subagent,
             parent_session_id: None,
+            subagent_info: None,
             project_hash: None,
             started_at,
             ended_at: started_at + 1_000,
@@ -1827,7 +1865,7 @@ mod tests {
             ownership
                 .calls(&events, Agent::Claude, session)
                 .into_iter()
-                .map(|(event, subagent)| (event.dedup_key.clone(), subagent))
+                .map(|(event, subagent)| (event.dedup_key.clone(), subagent.is_some()))
                 .collect()
         };
         assert_eq!(

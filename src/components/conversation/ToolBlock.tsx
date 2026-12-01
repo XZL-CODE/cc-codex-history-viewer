@@ -21,6 +21,7 @@ import { DiffView } from "./DiffView";
 import { fencedCode, Markdown } from "./Markdown";
 import { MarkText } from "./MarkText";
 import { PatchView, patchFiles } from "./PatchView";
+import { SubagentChip, type SubagentCardUsage } from "./SubagentUsage";
 
 type Input = Record<string, unknown>;
 
@@ -465,11 +466,14 @@ export function ToolUseBlock({
   block,
   markdown,
   regex,
+  subagentUsage,
 }: {
   block: ContentBlock;
   /** 子代理指令与计划是否按 Markdown 渲染（跟随「Markdown / 原文」开关） */
   markdown: boolean;
   regex: RegExp | null;
+  /** 这次调用派出的子代理的用量（Agent / Task / Workflow / spawn_agent），对不上时没有 */
+  subagentUsage?: SubagentCardUsage;
 }) {
   const t = useT();
   const name = block.toolName ?? "tool";
@@ -487,6 +491,7 @@ export function ToolUseBlock({
               <MarkText text={view.hint} regex={regex} />
             </span>
           )}
+          {subagentUsage && <SubagentChip usage={subagentUsage} />}
         </>
       }
     >
