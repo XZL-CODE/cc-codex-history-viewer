@@ -309,24 +309,7 @@ impl RolloutAccumulator {
             .clone()
             .unwrap_or_else(|| "unknown".to_string());
         self.add_model(model.clone());
-        let timestamp_identity = scalar_identity(raw_timestamp);
-        let turn_id = self.current_turn_id.as_deref().unwrap_or("");
-        let uncached = usage.uncached_input.to_string();
-        let cache_read = usage.cache_read.to_string();
-        let output = usage.output.to_string();
-        let reasoning = usage.reasoning_output.to_string();
-        let dedup_key = format!(
-            "codex:event:{:016x}",
-            stable_hash(&[
-                &timestamp_identity,
-                turn_id,
-                &model,
-                &uncached,
-                &cache_read,
-                &output,
-                &reasoning,
-            ])
-        );
+        let dedup_key = self.token_count_key(payload, raw_timestamp, &model, usage);
         if !self.seen_usage.insert(dedup_key.clone()) {
             return;
         }
@@ -356,6 +339,55 @@ impl RolloutAccumulator {
             usage,
             effort: self.current_effort.clone(),
         });
+    }
+
+    /// Identity of one model call, shared by every copy of its `token_count`.
+    ///
+    /// Codex rewrites each line's timestamp when it copies history into a fork or a sub-agent
+    /// rollout, and a copy can lack the `turn_context` that names the model. So when the turn id
+    /// and the cumulative `total_token_usage` are both present, the key is built from those plus
+    /// the call's own usage: the cumulative totals grow with every call, so within one turn they
+    /// tell distinct calls apart, and a re-sent count with unchanged totals is the same call.
+    /// Records without them keep the line timestamp and model in the key.
+    fn token_count_key(
+        &self,
+        payload: &Value,
+        raw_timestamp: Option<&Value>,
+        model: &str,
+        usage: NormalizedUsage,
+    ) -> String {
+        let uncached = usage.uncached_input.to_string();
+        let cache_read = usage.cache_read.to_string();
+        let output = usage.output.to_string();
+        let reasoning = usage.reasoning_output.to_string();
+        let cumulative = cumulative_usage_identity(payload);
+        if let (Some(turn_id), Some(cumulative)) = (self.current_turn_id.as_deref(), cumulative) {
+            return format!(
+                "codex:call:{:016x}",
+                stable_hash(&[
+                    turn_id,
+                    &cumulative,
+                    &uncached,
+                    &cache_read,
+                    &output,
+                    &reasoning,
+                ])
+            );
+        }
+        let timestamp_identity = scalar_identity(raw_timestamp);
+        let turn_id = self.current_turn_id.as_deref().unwrap_or("");
+        format!(
+            "codex:event:{:016x}",
+            stable_hash(&[
+                &timestamp_identity,
+                turn_id,
+                model,
+                &uncached,
+                &cache_read,
+                &output,
+                &reasoning,
+            ])
+        )
     }
 
     fn process_response_item(
@@ -1039,6 +1071,33 @@ fn normalize_epoch(value: i64) -> Option<i64> {
     }
 }
 
+/// The `token_count` event's cumulative `total_token_usage`, or `None` when it is missing or
+/// all zero.
+fn cumulative_usage_identity(payload: &Value) -> Option<String> {
+    let total = payload
+        .get("info")
+        .and_then(|info| info.get("total_token_usage"))
+        .and_then(Value::as_object)?;
+    let fields = [
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens",
+    ]
+    .map(|field| value_u64(total.get(field)));
+    if fields.iter().all(|value| *value == 0) {
+        return None;
+    }
+    Some(
+        fields
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
 fn scalar_identity(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(value)) => value.clone(),
@@ -1280,6 +1339,97 @@ mod tests {
         let first_key = &parse_rollout_file(&first.0).unwrap().usage_entries[0].dedup_key;
         let second_key = &parse_rollout_file(&second.0).unwrap().usage_entries[0].dedup_key;
         assert_eq!(first_key, second_key);
+    }
+
+    #[test]
+    fn forked_sub_agent_copy_with_new_timestamps_shares_parent_call_keys() {
+        const ROOT: &str = "10101010-1010-1010-1010-101010101010";
+        const CHILD: &str = "20202020-2020-2020-2020-202020202020";
+        let parent = TestFile::new(
+            &format!("rollout-2026-04-01T00-00-00-{ROOT}"),
+            &format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-04-01T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root}\",\"id\":\"{root}\",\"cwd\":\"/synthetic/root\",\"source\":\"cli\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:01.001Z\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"turn-root-1\",\"model\":\"gpt-codex\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:03.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":200,\"cached_input_tokens\":40,\"output_tokens\":20,\"reasoning_output_tokens\":8,\"total_tokens\":220}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n"
+                ),
+                root = ROOT
+            ),
+        );
+        // A full-history spawn: the child's own meta, then the parent's history re-stamped at
+        // spawn time without its turn_context, then the child's own turn.
+        let child = TestFile::new(
+            &format!("rollout-2026-04-01T00-01-00-{CHILD}"),
+            &format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root}\",\"id\":\"{child}\",\"forked_from_id\":\"{root}\",\"parent_thread_id\":\"{root}\",\"cwd\":\"/synthetic/root\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{root}\",\"depth\":1}}}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.010Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root}\",\"id\":\"{root}\",\"cwd\":\"/synthetic/root\",\"source\":\"cli\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.011Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.012Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.013Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":200,\"cached_input_tokens\":40,\"output_tokens\":20,\"reasoning_output_tokens\":8,\"total_tokens\":220}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:01.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-child-1\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:01.001Z\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"turn-child-1\",\"model\":\"gpt-codex\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:02.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":350,\"cached_input_tokens\":140,\"output_tokens\":25,\"reasoning_output_tokens\":9,\"total_tokens\":375}},\"last_token_usage\":{{\"input_tokens\":150,\"cached_input_tokens\":100,\"output_tokens\":5,\"reasoning_output_tokens\":1,\"total_tokens\":155}}}}}}}}\n"
+                ),
+                root = ROOT,
+                child = CHILD
+            ),
+        );
+        let parent = parse_rollout_file(&parent.0).unwrap();
+        let child = parse_rollout_file(&child.0).unwrap();
+        assert_eq!(child.session_id, ROOT);
+        assert!(child.is_subagent);
+
+        let parent_keys: Vec<&str> = parent
+            .usage_entries
+            .iter()
+            .map(|entry| entry.dedup_key.as_str())
+            .collect();
+        let child_keys: Vec<&str> = child
+            .usage_entries
+            .iter()
+            .map(|entry| entry.dedup_key.as_str())
+            .collect();
+        assert_eq!(
+            parent_keys.len(),
+            2,
+            "same usage in one turn, different totals: two calls"
+        );
+        assert_ne!(parent_keys[0], parent_keys[1]);
+        assert_eq!(child_keys.len(), 3);
+        assert_eq!(
+            child_keys[..2],
+            parent_keys[..],
+            "copied counts match the originals despite new timestamps and no model"
+        );
+        assert!(!parent_keys.contains(&child_keys[2]));
+    }
+
+    #[test]
+    fn re_sent_token_count_with_unchanged_totals_counts_once() {
+        const ID: &str = "30303030-3030-3030-3030-303030303030";
+        let count = "{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":80,\"cached_input_tokens\":30,\"output_tokens\":6,\"reasoning_output_tokens\":2,\"total_tokens\":86},\"last_token_usage\":{\"input_tokens\":80,\"cached_input_tokens\":30,\"output_tokens\":6,\"reasoning_output_tokens\":2,\"total_tokens\":86}},\"rate_limits\":null}";
+        let file = TestFile::new(
+            &format!("rollout-2026-04-02T00-00-00-{ID}"),
+            &format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-04-02T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/synthetic/resend\",\"source\":\"cli\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-02T00:00:01.000Z\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"turn-resend\",\"model\":\"gpt-codex\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-02T00:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{count}}}\n",
+                    "{{\"timestamp\":\"2026-04-02T00:00:09.000Z\",\"type\":\"event_msg\",\"payload\":{count}}}\n"
+                ),
+                id = ID,
+                count = count
+            ),
+        );
+        let result = parse_rollout_file(&file.0).unwrap();
+        assert_eq!(result.usage_entries.len(), 1);
+        assert_eq!(
+            result.usage_entries[0].usage.total_tokens_including_cache(),
+            86
+        );
     }
 
     #[test]

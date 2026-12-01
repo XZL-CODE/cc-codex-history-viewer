@@ -189,7 +189,7 @@ output = output + thoughts
 reasoningOutput = thoughts
 ```
 
-Codex 的 `input_tokens` 已包含 `cached_input_tokens`，所以不能再把两者作为两个完整输入量相加。fork、resume 或派生会话可能复制历史 Token 事件；索引使用不依赖文件路径和新会话 ID 的稳定事件指纹跨文件去重。
+Codex 的 `input_tokens` 已包含 `cached_input_tokens`，所以不能再把两者作为两个完整输入量相加。fork、resume 或派生会话（含子代理）可能复制历史 Token 事件，复制时 Codex 会重写每行的时间戳；索引使用不依赖文件路径、新会话 ID 和行时间戳的稳定事件指纹跨文件去重（turn id + 累计用量 + 本次用量，旧记录缺这些字段时退回行时间戳）。
 
 缓存命中率为：
 
@@ -215,7 +215,7 @@ Claude 缓存写按 5 分钟档（输入价 ×1.25）与 1 小时档（输入价
 
 ## 增量缓存
 
-索引缓存 schema 为 **v7**（v7 为每条调用增加推理档位字段，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
+索引缓存 schema 为 **v8**（v8 改用不含行时间戳的 Codex 调用指纹，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
 
 缓存写在本应用的系统数据目录，不写入 `~/.claude` 或 `~/.codex`。缓存是本地派生数据，可能含解析后的 Prompt、消息摘要和用量；它与原始历史一样应按敏感数据保护。
 

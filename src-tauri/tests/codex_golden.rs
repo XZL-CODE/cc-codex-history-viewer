@@ -416,3 +416,123 @@ fn codex_only_index_filters_subagents_deduplicates_usage_and_reuses_cache() {
         3_580
     );
 }
+
+/// A Codex home with a root rollout and a full-history sub-agent whose copied counts carry
+/// spawn-time timestamps, as Codex writes them.
+struct ForkedSubAgentHome {
+    root: PathBuf,
+}
+
+impl ForkedSubAgentHome {
+    const ROOT: &'static str = "40404040-4040-4040-4040-404040404040";
+    const CHILD: &'static str = "50505050-5050-5050-5050-505050505050";
+
+    fn new() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "coding-agent-history-codex-fork-{}-{nanos}-{sequence}",
+            std::process::id()
+        ));
+        let day = root.join("sessions/2026/04/03");
+        fs::create_dir_all(&day).expect("create synthetic Codex home");
+        let count = |total: [u64; 4], last: [u64; 4]| {
+            format!(
+                "{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":{},\"total_tokens\":{}}},\"last_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":{},\"total_tokens\":{}}}}}}}",
+                total[0], total[1], total[2], total[3], total[0] + total[2],
+                last[0], last[1], last[2], last[3], last[0] + last[2],
+            )
+        };
+        let first = count([1_000, 0, 50, 10], [1_000, 0, 50, 10]);
+        let second = count([2_200, 900, 120, 30], [1_200, 900, 70, 20]);
+        let after_child = count([3_500, 2_000, 160, 40], [1_300, 1_100, 40, 10]);
+        let child_own = count([2_800, 1_500, 150, 35], [600, 600, 30, 5]);
+        let (root_id, child_id) = (Self::ROOT, Self::CHILD);
+        let root_lines = [
+            format!("{{\"timestamp\":\"2026-04-03T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root_id}\",\"id\":\"{root_id}\",\"cwd\":\"/synthetic/fork-root\",\"source\":\"cli\"}}}}"),
+            "{\"timestamp\":\"2026-04-03T10:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}".to_string(),
+            "{\"timestamp\":\"2026-04-03T10:00:01.001Z\",\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-root-1\",\"cwd\":\"/synthetic/fork-root\",\"model\":\"gpt-5.4\",\"effort\":\"high\"}}".to_string(),
+            "{\"timestamp\":\"2026-04-03T10:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Synthetic root request.\"}}".to_string(),
+            format!("{{\"timestamp\":\"2026-04-03T10:00:03.000Z\",\"type\":\"event_msg\",\"payload\":{first}}}"),
+            format!("{{\"timestamp\":\"2026-04-03T10:00:04.000Z\",\"type\":\"event_msg\",\"payload\":{second}}}"),
+            format!("{{\"timestamp\":\"2026-04-03T10:05:00.000Z\",\"type\":\"event_msg\",\"payload\":{after_child}}}"),
+        ];
+        let child_lines = [
+            format!("{{\"timestamp\":\"2026-04-03T10:01:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root_id}\",\"id\":\"{child_id}\",\"forked_from_id\":\"{root_id}\",\"parent_thread_id\":\"{root_id}\",\"cwd\":\"/synthetic/fork-root\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{root_id}\",\"depth\":1}}}}}}}}}}"),
+            format!("{{\"timestamp\":\"2026-04-03T10:01:00.010Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root_id}\",\"id\":\"{root_id}\",\"cwd\":\"/synthetic/fork-root\",\"source\":\"cli\"}}}}"),
+            "{\"timestamp\":\"2026-04-03T10:01:00.011Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}".to_string(),
+            format!("{{\"timestamp\":\"2026-04-03T10:01:00.012Z\",\"type\":\"event_msg\",\"payload\":{first}}}"),
+            format!("{{\"timestamp\":\"2026-04-03T10:01:00.013Z\",\"type\":\"event_msg\",\"payload\":{second}}}"),
+            "{\"timestamp\":\"2026-04-03T10:01:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-child-1\"}}".to_string(),
+            "{\"timestamp\":\"2026-04-03T10:01:01.001Z\",\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-child-1\",\"cwd\":\"/synthetic/fork-root\",\"model\":\"gpt-5.4\",\"effort\":\"high\"}}".to_string(),
+            format!("{{\"timestamp\":\"2026-04-03T10:01:02.000Z\",\"type\":\"event_msg\",\"payload\":{child_own}}}"),
+        ];
+        fs::write(
+            day.join(format!("rollout-2026-04-03T10-00-00-{root_id}.jsonl")),
+            root_lines.join("\n") + "\n",
+        )
+        .expect("write root rollout");
+        fs::write(
+            day.join(format!("rollout-2026-04-03T10-01-00-{child_id}.jsonl")),
+            child_lines.join("\n") + "\n",
+        )
+        .expect("write sub-agent rollout");
+        Self { root }
+    }
+
+    fn paths(&self) -> DataPaths {
+        let mut paths = codex_only_paths();
+        paths.codex = CodexDataPaths {
+            history: self.root.join("history.jsonl"),
+            sessions: self.root.join("sessions"),
+            archived_sessions: self.root.join("archived_sessions"),
+            root: self.root.clone(),
+        };
+        paths
+    }
+}
+
+impl Drop for ForkedSubAgentHome {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn forked_sub_agent_counts_only_its_own_calls_in_the_root_conversation() {
+    let home = ForkedSubAgentHome::new();
+    let index = indexer::load_or_build(&home.paths(), None);
+
+    let root = index
+        .sessions
+        .iter()
+        .find(|session| session.session_id == ForkedSubAgentHome::ROOT)
+        .expect("root conversation listed");
+    let calls = index.session_calls(Agent::Codex, ForkedSubAgentHome::ROOT);
+    assert_eq!(calls.len(), 4, "three root calls plus one sub-agent call");
+    let subagent_tokens: u64 = calls
+        .iter()
+        .filter(|(_, subagent)| *subagent)
+        .map(|(call, _)| call.usage.total_tokens_including_cache())
+        .sum();
+    assert_eq!(
+        subagent_tokens, 630,
+        "copied parent counts are not sub-agent usage"
+    );
+    assert_eq!(
+        root.usage.total_tokens_including_cache,
+        1_050 + 1_270 + 1_340 + 630
+    );
+    assert_eq!(
+        index
+            .stats_for(AgentFilter::Codex)
+            .usage
+            .total_tokens_including_cache,
+        root.usage.total_tokens_including_cache,
+        "nothing is counted twice globally"
+    );
+}

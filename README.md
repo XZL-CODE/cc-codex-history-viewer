@@ -140,7 +140,7 @@ output = output + thoughts
 reasoningOutput = thoughts
 ```
 
-Codex `input_tokens` already includes cached input. Copied fork/resume usage is removed with a stable event fingerprint independent of file path and a new session ID. Cache hit rate is `cacheRead / (uncachedInput + cacheRead)` and displays “—” for a zero denominator.
+Codex `input_tokens` already includes cached input. Copied fork/resume/sub-agent usage is removed with a stable event fingerprint independent of file path, a new session ID, and the line timestamp, which Codex rewrites when it copies history (turn id + cumulative usage + the call's usage; older records without those fields fall back to the line timestamp). Cache hit rate is `cacheRead / (uncachedInput + cacheRead)` and displays “—” for a zero denominator.
 
 Per-session usage follows the same deduplication: sessions are visited in start-time order and each call counts in the first session that recorded it, so fork/resume copies stay with the original session and sub-agent calls roll up into their parent session. Session totals therefore add up to the global totals.
 
@@ -154,7 +154,7 @@ Codex cost is labelled an **API-equivalent estimate**. It is a reference convers
 
 Claude cache writes are priced by tier: 5-minute at 1.25× the input rate, 1-hour at 2×; records without the split count as 5-minute.
 
-Cache schema **v7** (v7 adds the reasoning effort to every call, so the first launch after upgrading rebuilds the index once) is agent-aware and stores per-file parsed results keyed by product and file identity. Unchanged `mtime` and file-length fingerprints are reused; changed, added, removed, reconfigured, or old-schema entries are rebuilt. The cache lives in this application's data directory and may contain derived prompt text, summaries, and usage.
+Cache schema **v8** (v8 switches Codex calls to a fingerprint without the line timestamp, so the first launch after upgrading rebuilds the index once) is agent-aware and stores per-file parsed results keyed by product and file identity. Unchanged `mtime` and file-length fingerprints are reused; changed, added, removed, reconfigured, or old-schema entries are rebuilt. The cache lives in this application's data directory and may contain derived prompt text, summaries, and usage.
 
 The index builds on a background thread and reports progress while other queries wait for the same build. The toolbar refresh and ⌘/Ctrl+R re-parse only files whose fingerprint changed; the full rebuild in Settings ignores the cache. The previous index stays available while a rebuild runs.
 

@@ -7,7 +7,7 @@ Coverage:
 - `history.jsonl`: seconds and milliseconds timestamps, session association, a damaged line, and a record missing prompt text.
 - `rollout-current.jsonl`: current metadata and event shapes, duplicate injected `response_item` user content, two `turn_context` models, assistant messages, function/custom tools, `last_token_usage` versus cumulative totals, an unknown event, and recovery after a damaged line.
 - `rollout-legacy.jsonl`: no `event_msg`, `turn_context`, or token event; only the real legacy user message may survive fallback filtering.
-- `rollout-fork-original.jsonl` and `rollout-fork-copy.jsonl`: the same copied token event under different file and session identities, which must count once.
+- `rollout-fork-original.jsonl` and `rollout-fork-copy.jsonl`: the same copied token event under different file and session identities, with the copy re-stamped at fork time as Codex writes it, which must count once.
 - `rollout-distinct-same-usage.jsonl`: the same numeric usage in a different event, which must still count.
 - `rollout-subagent.jsonl`: an automatic subagent prompt excluded from default prompt/session statistics while its model usage remains included under `/synthetic/project-subagent`.
 - `archived_sessions/synthetic-archived.jsonl`: discovery of an archived `.jsonl` whose name does not use the live-session `rollout-` prefix, plus parsing outside the dated session tree.
