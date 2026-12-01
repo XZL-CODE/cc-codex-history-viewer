@@ -250,6 +250,28 @@ export interface SessionModelUsage extends CallTokenFields {
   estCostNoCacheUsd: number | null;
 }
 
+/** 对话里派出子代理的那张工具卡片：消息 uuid 与卡片在该消息里的块下标 */
+export interface SpawnCard {
+  messageUuid: string;
+  blockIndex: number;
+}
+
+/** 一个子代理文件在本会话里的调用合计；名称与类型取记录里的原值 */
+export interface SubagentUsage extends CallTokenFields {
+  /** Claude 的 agent id、Codex 的线程 id、Antigravity / Gemini CLI 的子会话 id */
+  id: string;
+  /** Claude meta.json 的 description、Codex 的 agent_nickname；没有时为 null */
+  name: string | null;
+  /** Claude meta.json 的 agentType、Codex 的 agent_role 或子代理来源（review 等） */
+  kind: string | null;
+  calls: number;
+  totalTokensIncludingCache: number;
+  /** 有调用无法定价时为 null */
+  estCostUsd: number | null;
+  /** 派出它的工具卡片；记录里对不上时为 null */
+  card: SpawnCard | null;
+}
+
 /** 估算成本按计费类目拆分，四项之和等于估算成本 */
 export interface CostParts {
   uncachedInput: number;
@@ -269,6 +291,8 @@ export interface UsageBreakdown {
   estCostNoCacheUsd: number;
   /** 本对话里由 resume/fork 复制进来、已计入原会话的调用数 */
   unattributedCalls: number;
+  /** 每个子代理文件一行，按 Token 从多到少 */
+  bySubagent: SubagentUsage[];
 }
 
 export interface AppStats {

@@ -2,11 +2,11 @@
 
 use crate::models::{
     Agent, ChatMessage, ContentBlock, ConversationDetail, MessageUsage, NormalizedUsage,
-    SessionUsage, UsageBreakdown,
+    SessionUsage, SpawnCall, UsageBreakdown,
 };
 use crate::parser::{
     clip_to, effort_value, for_each_jsonl_line, stable_hash, BlockLimit, ConvFileResult, RawPrompt,
-    UsageEntry, DISPLAY_BLOCK_LIMIT,
+    SubagentInfo, UsageEntry, DISPLAY_BLOCK_LIMIT,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,12 @@ struct SessionMeta {
     thread_id: String,
     /// Immediate parent thread of a spawned sub-agent.
     parent_thread_id: Option<String>,
+    /// Sub-agent `agent_nickname`.
+    agent_nickname: Option<String>,
+    /// Sub-agent `agent_role`, else the kind of sub-agent source (`review`, `guardian`, ...).
+    agent_kind: Option<String>,
+    /// Sub-agent `agent_path`.
+    agent_path: Option<String>,
     cwd: Option<String>,
     git_branch: Option<String>,
     cli_version: Option<String>,
@@ -73,6 +79,8 @@ struct RolloutAccumulator {
     legacy_user_messages: Vec<PendingMessage>,
     event_assistant_messages: Vec<(u64, PendingMessage)>,
     tool_names: HashMap<String, String>,
+    /// Detail only: `spawn_agent` calls, with the sub-agent their output names.
+    spawn_calls: Vec<SpawnCall>,
 }
 
 impl RolloutAccumulator {
@@ -105,6 +113,7 @@ impl RolloutAccumulator {
             legacy_user_messages: Vec::new(),
             event_assistant_messages: Vec::new(),
             tool_names: HashMap::new(),
+            spawn_calls: Vec::new(),
         })
     }
 
@@ -156,11 +165,27 @@ impl RolloutAccumulator {
             Some(Value::Object(_)) => Some("other".to_string()),
             _ => None,
         };
-        let parent_thread_id = source_value
-            .and_then(|source| source.get("subagent").or_else(|| source.get("sub_agent")))
-            .and_then(|subagent| subagent.get("thread_spawn"))
-            .and_then(|spawn| nonempty_string(spawn.get("parent_thread_id")))
-            .or_else(|| nonempty_string(payload.get("parent_thread_id")));
+        let subagent_source = source_value
+            .and_then(|source| source.get("subagent").or_else(|| source.get("sub_agent")));
+        let thread_spawn = subagent_source.and_then(|subagent| subagent.get("thread_spawn"));
+        let meta_or_spawn = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| nonempty_string(payload.get(*key)))
+                .or_else(|| {
+                    keys.iter().find_map(|key| {
+                        thread_spawn.and_then(|spawn| nonempty_string(spawn.get(*key)))
+                    })
+                })
+        };
+        let parent_thread_id = meta_or_spawn(&["parent_thread_id"]);
+        let source_kind = match subagent_source {
+            Some(Value::String(kind)) if !kind.is_empty() => Some(kind.clone()),
+            Some(Value::Object(fields)) => fields
+                .get("other")
+                .and_then(|other| nonempty_string(Some(other)))
+                .or_else(|| fields.keys().find(|key| *key != "thread_spawn").cloned()),
+            _ => None,
+        };
         let git_branch = payload
             .get("git")
             .and_then(|git| nonempty_string(git.get("branch")));
@@ -168,6 +193,9 @@ impl RolloutAccumulator {
             id: id.clone(),
             thread_id,
             parent_thread_id,
+            agent_nickname: meta_or_spawn(&["agent_nickname"]),
+            agent_kind: meta_or_spawn(&["agent_role", "agent_type"]).or(source_kind),
+            agent_path: meta_or_spawn(&["agent_path"]),
             cwd: cwd.clone(),
             git_branch,
             cli_version: nonempty_string(payload.get("cli_version")),
@@ -541,6 +569,14 @@ impl RolloutAccumulator {
             .or_else(|| nonempty_string(payload.get("id")))
             .unwrap_or_else(|| stable_message_id("tool-call", timestamp, payload));
         self.tool_names.insert(call_id.clone(), name.clone());
+        if name == SPAWN_AGENT_TOOL {
+            self.spawn_calls.push(SpawnCall {
+                message_uuid: call_id.clone(),
+                block_index: 0,
+                tool_use_id: call_id.clone(),
+                ..SpawnCall::default()
+            });
+        }
         let raw_input = payload
             .get("arguments")
             .or_else(|| payload.get("input"))
@@ -591,6 +627,20 @@ impl RolloutAccumulator {
         let call_id = nonempty_string(payload.get("call_id"))
             .unwrap_or_else(|| stable_message_id("tool-output", timestamp, payload));
         let output = value_text(payload.get("output").or_else(|| payload.get("tools")));
+        if let Some(call) = self
+            .spawn_calls
+            .iter_mut()
+            .find(|call| call.tool_use_id == call_id)
+        {
+            let fields = spawn_output_fields(payload.get("output"));
+            let field = |key: &str| {
+                fields
+                    .as_ref()
+                    .and_then(|fields| nonempty_string(fields.get(key)))
+            };
+            call.agent_id = field("agent_id");
+            call.task_name = field("task_name");
+        }
         self.messages.push(PendingMessage {
             line_no,
             message: chat_message(
@@ -726,6 +776,17 @@ impl RolloutAccumulator {
         let parent_session_id = (primary.is_subagent && primary.id == primary.thread_id)
             .then(|| primary.parent_thread_id.clone())
             .flatten();
+        let subagent_info = primary.is_subagent.then(|| SubagentInfo {
+            id: if primary.thread_id.is_empty() {
+                session_id.clone()
+            } else {
+                primary.thread_id.clone()
+            },
+            name: primary.agent_nickname.clone(),
+            kind: primary.agent_kind.clone(),
+            agent_path: primary.agent_path.clone(),
+            ..SubagentInfo::default()
+        });
         let result = ConvFileResult {
             agent: Agent::Codex,
             path: path.to_path_buf(),
@@ -737,6 +798,7 @@ impl RolloutAccumulator {
             models: self.models,
             is_subagent: primary.is_subagent,
             parent_session_id,
+            subagent_info,
             project_hash: None,
             started_at,
             ended_at,
@@ -815,6 +877,7 @@ pub fn parse_rollout_detail_with_limit(
         accumulator.process_line(line_no, line)
     })
     .ok()?;
+    let spawn_calls = std::mem::take(&mut accumulator.spawn_calls);
     let (result, messages) = accumulator.finish(path);
     Some(ConversationDetail {
         agent: Agent::Codex,
@@ -829,7 +892,38 @@ pub fn parse_rollout_detail_with_limit(
         messages,
         usage: SessionUsage::default(),
         usage_breakdown: UsageBreakdown::default(),
+        spawn_calls,
     })
+}
+
+/// The multi-agent tool that starts a sub-agent thread.
+const SPAWN_AGENT_TOOL: &str = "spawn_agent";
+
+/// The JSON object a `spawn_agent` call returned: `{agent_id, nickname}` (multi-agent V1) or
+/// `{task_name, nickname}` (V2). The output is that JSON as text, either directly or inside a
+/// `content` string or text items.
+fn spawn_output_fields(output: Option<&Value>) -> Option<Value> {
+    let text = match output? {
+        Value::String(text) => text.clone(),
+        Value::Object(fields) => match fields.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(items)) => output_items_text(items),
+            _ => return None,
+        },
+        Value::Array(items) => output_items_text(items),
+        _ => return None,
+    };
+    serde_json::from_str::<Value>(text.trim())
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn output_items_text(items: &[Value]) -> String {
+    items
+        .iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 fn raw_prompt(text: String, project: Option<String>, timestamp: i64) -> RawPrompt {

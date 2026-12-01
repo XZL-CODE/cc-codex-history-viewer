@@ -2,7 +2,7 @@
 
 use crate::models::{
     Agent, ChatMessage, ContentBlock, ConversationDetail, MessageUsage, NormalizedUsage,
-    PersistedOutput, SessionUsage, UsageBreakdown,
+    PersistedOutput, SessionUsage, SpawnCall, UsageBreakdown,
 };
 use crate::persisted;
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,30 @@ pub struct UsageEntry {
     pub effort: Option<String>,
 }
 
+/// Who a sub-agent file is, as its records say, and the keys that tie it to the tool call that
+/// started it. Values are kept as recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentInfo {
+    /// Claude agent id (`agent-<id>.jsonl`), Codex thread id, Antigravity / Gemini session id.
+    pub id: String,
+    /// Claude `meta.json` `description`; Codex `agent_nickname`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Claude `meta.json` `agentType`; Codex `agent_role`, else the sub-agent source
+    /// (`review`, `guardian`, ...).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Claude `meta.json` `toolUseId`: the Agent / Task call that started it.
+    #[serde(default)]
+    pub spawn_tool_use_id: Option<String>,
+    /// Claude workflow sub-agents: the `<runId>` of `subagents/workflows/<runId>/`.
+    #[serde(default)]
+    pub workflow_run_id: Option<String>,
+    /// Codex `agent_path`, which a multi-agent V2 `spawn_agent` returns as `task_name`.
+    #[serde(default)]
+    pub agent_path: Option<String>,
+}
+
 /// 单个对话文件的解析结果（参与文件级缓存序列化）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvFileResult {
@@ -71,6 +95,9 @@ pub struct ConvFileResult {
     /// Gemini CLI). Claude derives it from the `<parent>/subagents/` path instead.
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// Set on sub-agent files.
+    #[serde(default)]
+    pub subagent_info: Option<SubagentInfo>,
     /// Gemini CLI `projectHash` (SHA-256 of the project path), kept only while `project` is
     /// unknown so the index can match it against known working directories.
     #[serde(default)]
@@ -219,6 +246,8 @@ struct ConvLine {
     effort: Option<serde_json::Value>,
     /// assistant 行：这一轮实际使用的推理档位，优先于 `effort`
     per_turn_effort: Option<serde_json::Value>,
+    /// tool_result 行：工具返回的结构化结果（Agent 的 `agentId`、Workflow 的 `runId` 等）
+    tool_use_result: Option<serde_json::Value>,
     message: Option<ConvMessage>,
 }
 
@@ -267,6 +296,48 @@ pub(crate) fn iso_to_ms(s: &str) -> Option<i64> {
 fn is_subagent_path(path: &Path) -> bool {
     path.components()
         .any(|component| component.as_os_str() == "subagents")
+}
+
+/// A Claude sub-agent transcript `.../subagents/[workflows/<runId>/]agent-<id>.jsonl`: the agent
+/// id from the file name, the workflow run from the path, and the label and spawning call from
+/// the `agent-<id>.meta.json` written beside it (absent in older versions).
+fn claude_subagent_info(path: &Path) -> SubagentInfo {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let components: Vec<String> = path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .collect();
+    let workflow_run_id = components
+        .iter()
+        .position(|component| component == "subagents")
+        .and_then(|position| components.get(position + 1..components.len() - 1))
+        .and_then(|between| match between {
+            [workflows, run_id] if workflows == "workflows" => Some(run_id.clone()),
+            _ => None,
+        });
+    let meta: Option<serde_json::Value> =
+        std::fs::read(path.with_file_name(format!("{stem}.meta.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let meta_text = |key: &str| {
+        meta.as_ref()
+            .and_then(|meta| meta.get(key))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(200).collect::<String>())
+    };
+    SubagentInfo {
+        id: stem.strip_prefix("agent-").unwrap_or(&stem).to_string(),
+        name: meta_text("description"),
+        kind: meta_text("agentType"),
+        spawn_tool_use_id: meta_text("toolUseId"),
+        workflow_run_id,
+        agent_path: None,
+    }
 }
 
 /// 解析单个对话文件，提取 user prompt 与会话摘要信息。
@@ -450,6 +521,7 @@ pub fn parse_conversation_file(path: &Path) -> Option<ConvFileResult> {
         },
         is_subagent: file_is_subagent,
         parent_session_id: None,
+        subagent_info: file_is_subagent.then(|| claude_subagent_info(path)),
         project_hash: None,
         started_at,
         ended_at,
@@ -584,6 +656,7 @@ pub fn parse_conversation_detail_with_limit(
     // 首行没有可显示的块时顺延到同一调用的下一行
     let mut seen_calls: HashSet<String> = HashSet::new();
     let mut pending_usage: Option<MessageUsage> = None;
+    let mut spawn_calls: Vec<SpawnCall> = Vec::new();
 
     for bytes in reader.split(b'\n') {
         let bytes = match bytes {
@@ -707,6 +780,13 @@ pub fn parse_conversation_detail_with_limit(
         }
         let role = msg.role.clone().unwrap_or_else(|| ltype.to_string());
         let blocks = content_to_blocks(msg.content.as_ref(), &mut tool_names, block_limit);
+        record_claude_spawn_calls(
+            &mut spawn_calls,
+            parsed.uuid.as_deref().unwrap_or_default(),
+            msg.content.as_ref(),
+            &blocks,
+            parsed.tool_use_result.as_ref(),
+        );
         if blocks.is_empty() {
             continue;
         }
@@ -750,7 +830,74 @@ pub fn parse_conversation_detail_with_limit(
         messages,
         usage: SessionUsage::default(),
         usage_breakdown: UsageBreakdown::default(),
+        spawn_calls,
     })
+}
+
+/// Tools whose call starts Claude sub-agents: Agent (formerly Task) starts one, Workflow a run
+/// of them under `subagents/workflows/<runId>/`.
+const CLAUDE_SPAWN_TOOLS: [&str; 3] = ["Agent", "Task", "Workflow"];
+
+/// Note the Agent / Task / Workflow calls on an assistant line, with the position of each call's
+/// block in `blocks`, and fill in the `agentId` / `runId` a later tool_result line records.
+fn record_claude_spawn_calls(
+    spawn_calls: &mut Vec<SpawnCall>,
+    uuid: &str,
+    content: Option<&serde_json::Value>,
+    blocks: &[ContentBlock],
+    tool_use_result: Option<&serde_json::Value>,
+) {
+    let Some(items) = content.and_then(|content| content.as_array()) else {
+        return;
+    };
+    let text = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let mut tool_blocks = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| block.kind == "tool_use")
+        .map(|(index, _)| index);
+    for item in items {
+        match item.get("type").and_then(|kind| kind.as_str()) {
+            Some("tool_use") => {
+                let block_index = tool_blocks.next();
+                let name = item
+                    .get("name")
+                    .and_then(|name| name.as_str())
+                    .unwrap_or("");
+                if let (Some(block_index), Some(id), true) = (
+                    block_index,
+                    text(item.get("id")),
+                    CLAUDE_SPAWN_TOOLS.contains(&name),
+                ) {
+                    spawn_calls.push(SpawnCall {
+                        message_uuid: uuid.to_string(),
+                        block_index,
+                        tool_use_id: id,
+                        ..SpawnCall::default()
+                    });
+                }
+            }
+            Some("tool_result") => {
+                let (Some(id), Some(result)) = (text(item.get("tool_use_id")), tool_use_result)
+                else {
+                    continue;
+                };
+                if let Some(call) = spawn_calls.iter_mut().find(|call| call.tool_use_id == id) {
+                    call.agent_id = call.agent_id.take().or_else(|| text(result.get("agentId")));
+                    call.workflow_run_id = call
+                        .workflow_run_id
+                        .take()
+                        .or_else(|| text(result.get("runId")));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 // ----------------------------- 文本处理 -----------------------------

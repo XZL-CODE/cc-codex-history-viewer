@@ -25,6 +25,7 @@ import { buildTokenRegex } from "@/lib/textMatch";
 import { CollapseContext, type CollapseSignal } from "./Collapsible";
 import { FindBar } from "./FindBar";
 import { MessageBubble, type RenderMode } from "./MessageBubble";
+import type { SubagentCardUsage } from "./SubagentUsage";
 import { buildOutline, Outline } from "./Outline";
 
 const BATCH_SIZE = 60;
@@ -50,14 +51,19 @@ export interface ConversationViewHeaderContext {
   jumpTo: (index: number) => void;
   /** 调用指纹 → 承载该次调用的消息下标 */
   callIndexByKey: Map<string, number>;
+  /** 消息 uuid → 消息下标，用于从「按子代理」表跳到派出它的工具卡片 */
+  messageIndexByUuid: Map<string, number>;
 }
 
 export function ConversationView({
   messages,
+  subagentCards,
   header,
   toolbarExtra,
 }: {
   messages: ChatMessage[];
+  /** 工具卡片键 → 这次调用派出的子代理用量，见 SubagentUsage */
+  subagentCards?: Map<string, SubagentCardUsage>;
   /** 渲染在工具条上方 */
   header?: (ctx: ConversationViewHeaderContext) => ReactNode;
   /** 追加到工具条末尾 */
@@ -247,6 +253,13 @@ export function ConversationView({
     });
     return map;
   }, [messages]);
+  const messageIndexByUuid = useMemo(() => {
+    const map = new Map<string, number>();
+    messages.forEach((message, index) => {
+      if (message.uuid && !map.has(message.uuid)) map.set(message.uuid, index);
+    });
+    return map;
+  }, [messages]);
 
   // 大纲跟随滚动：视口内最靠上的用户轮次为当前轮次；没有用户轮次在视口内时沿用上一个
   const [activeTurn, setActiveTurn] = useState<number | null>(null);
@@ -278,7 +291,7 @@ export function ConversationView({
 
   return (
     <>
-      {header?.({ turns: outline.length, jumpTo, callIndexByKey })}
+      {header?.({ turns: outline.length, jumpTo, callIndexByKey, messageIndexByUuid })}
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div
@@ -355,6 +368,7 @@ export function ConversationView({
                       highlighted={highlightIdx === index}
                       renderMode={renderMode}
                       regex={regex}
+                      subagentCards={subagentCards}
                     />
                   </div>
                 ))}

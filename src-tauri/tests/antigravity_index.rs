@@ -208,7 +208,13 @@ fn index_resolves_projects_rolls_up_subagents_and_merges_prompts() {
     // Sub-agent calls count in their parent session and are flagged as sub-agent calls.
     let calls = index.session_calls(Agent::Antigravity, MAIN);
     assert_eq!(calls.len(), 7);
-    assert_eq!(calls.iter().filter(|(_, subagent)| *subagent).count(), 2);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(_, subagent)| subagent.is_some())
+            .count(),
+        2
+    );
     assert!(calls
         .iter()
         .any(|(entry, _)| entry.dedup_key == format!("{CHILD}:3")));

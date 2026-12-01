@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -34,6 +34,7 @@ import { api, errMessage } from "@/lib/api";
 import { AgentBadge } from "@/components/AgentBadge";
 import { ConversationView } from "@/components/conversation/ConversationView";
 import { UsagePanel } from "@/components/conversation/UsagePanel";
+import { buildSubagentCards } from "@/components/conversation/SubagentUsage";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 
@@ -63,6 +64,10 @@ export function ConversationDetail() {
   const { copied, copy } = useCopy();
 
   const messages = data?.messages ?? EMPTY_MESSAGES;
+  const subagentCards = useMemo(
+    () => buildSubagentCards(data?.usageBreakdown.bySubagent ?? []),
+    [data]
+  );
 
   // ---- 导出 Markdown ----
   const [exportOpen, setExportOpen] = useState(false);
@@ -143,7 +148,8 @@ export function ConversationDetail() {
       ) : data ? (
         <ConversationView
           messages={messages}
-          header={({ turns, jumpTo, callIndexByKey }) => (
+          subagentCards={subagentCards}
+          header={({ turns, jumpTo, callIndexByKey, messageIndexByUuid }) => (
             <div className="mb-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h1 className="text-lg font-semibold text-foreground">
@@ -285,6 +291,7 @@ export function ConversationDetail() {
                 breakdown={data.usageBreakdown}
                 turns={turns}
                 callIndexByKey={callIndexByKey}
+                messageIndexByUuid={messageIndexByUuid}
                 onJump={jumpTo}
               />
             </div>

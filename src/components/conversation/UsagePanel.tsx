@@ -21,6 +21,7 @@ import type {
   CostParts,
   SessionModelUsage,
   SessionUsage,
+  SubagentUsage,
   UsageBreakdown,
 } from "@/lib/types";
 import { useT, type DictKey } from "@/i18n";
@@ -321,6 +322,110 @@ function ModelTable({ rows }: { rows: SessionModelUsage[] }) {
   );
 }
 
+/** 「按子代理」表默认显示的行数，其余折叠 */
+const SUBAGENT_ROWS_SHOWN = 10;
+
+/**
+ * 每个子代理文件一行，按 Token 从多到少；对上了派发调用的行可点击，跳到那张工具卡片。
+ * 名称与类型取记录里的原值，没有名称时显示子代理 ID。
+ */
+function SubagentTable({
+  rows,
+  total,
+  canJump,
+  onPick,
+}: {
+  rows: SubagentUsage[];
+  /** 会话总 Token，用于占比 */
+  total: number;
+  canJump: (row: SubagentUsage) => boolean;
+  onPick: (row: SubagentUsage) => void;
+}) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const shown = expanded ? rows : rows.slice(0, SUBAGENT_ROWS_SHOWN);
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[560px] text-xs tabular-nums">
+          <thead>
+            <tr className="border-b border-border text-muted">
+              <th className="pb-2 pr-2 text-left font-medium">{t("subagentCol")}</th>
+              <th className="px-2 pb-2 text-left font-medium">{t("subagentKindCol")}</th>
+              <th className="px-2 pb-2 text-right font-medium">{t("callsCol")}</th>
+              <th className="px-2 pb-2 text-right font-medium">{t("totalTokensCol")}</th>
+              <th className="px-2 pb-2 text-right font-medium">{t("estCostCol")}</th>
+              <th className="pb-2 pl-2 text-right font-medium">{t("shareCol")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((row) => {
+              const linked = canJump(row);
+              return (
+                <tr
+                  key={row.id}
+                  onClick={linked ? () => onPick(row) : undefined}
+                  onKeyDown={
+                    linked
+                      ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            onPick(row);
+                          }
+                        }
+                      : undefined
+                  }
+                  tabIndex={linked ? 0 : undefined}
+                  title={linked ? t("subagentJumpTitle") : t("subagentNoCardTitle")}
+                  className={cn(
+                    "border-b border-border/60 last:border-0",
+                    linked &&
+                      "cursor-pointer transition-colors hover:bg-surface-2/60 focus-visible:bg-surface-2/60 focus-visible:outline-none"
+                  )}
+                >
+                  <td className="py-2 pr-2">
+                    <span
+                      className={cn(
+                        "block max-w-[260px] truncate font-medium",
+                        linked ? "text-foreground" : "text-muted"
+                      )}
+                      title={row.name ? `${row.name}\n${row.id}` : row.id}
+                    >
+                      {row.name ?? row.id}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-2 text-muted">{row.kind ?? "—"}</td>
+                  <td className="px-2 py-2 text-right text-muted">{formatNumber(row.calls)}</td>
+                  <td className="px-2 py-2 text-right font-medium text-foreground">
+                    {formatTokens(row.totalTokensIncludingCache)}
+                  </td>
+                  <td className="px-2 py-2 text-right font-medium text-foreground">
+                    {formatCost(row.estCostUsd)}
+                  </td>
+                  <td className="py-2 pl-2 text-right text-muted">
+                    {formatPercent(total > 0 ? row.totalTokensIncludingCache / total : null)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {rows.length > SUBAGENT_ROWS_SHOWN && (
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          className="mt-2 text-[11px] font-medium text-accent hover:underline"
+        >
+          {expanded
+            ? t("subagentShowFewer")
+            : t("subagentShowAll", { count: formatNumber(rows.length) })}
+        </button>
+      )}
+    </>
+  );
+}
+
 /**
  * 会话用量明细：折叠面板，收起时只剩一行摘要。展开后是 5 张指标卡（均值 / 占比 / 缓存节省 /
  * 缓存分档、推理档位放在卡片第二行）、Token 与成本两根构成条、按调用顺序的堆叠柱图；多模型
@@ -332,6 +437,7 @@ export function UsagePanel({
   breakdown,
   turns,
   callIndexByKey,
+  messageIndexByUuid,
   onJump,
 }: {
   agent: Agent;
@@ -341,6 +447,8 @@ export function UsagePanel({
   turns: number;
   /** 调用指纹 → 消息下标，用于从图表跳到消息 */
   callIndexByKey: Map<string, number>;
+  /** 消息 uuid → 消息下标，用于从「按子代理」表跳到派出它的工具卡片 */
+  messageIndexByUuid: Map<string, number>;
   onJump: (index: number) => void;
 }) {
   const t = useT();
@@ -412,6 +520,12 @@ export function UsagePanel({
     breakdown.costParts.output;
   const pick = (callKey: string) => {
     const index = callIndexByKey.get(callKey);
+    if (index !== undefined) onJump(index);
+  };
+  const cardIndex = (row: SubagentUsage) =>
+    row.card ? messageIndexByUuid.get(row.card.messageUuid) : undefined;
+  const pickSubagent = (row: SubagentUsage) => {
+    const index = cardIndex(row);
     if (index !== undefined) onJump(index);
   };
 
@@ -619,6 +733,23 @@ export function UsagePanel({
                 {t("usageByModelTitle")}
               </div>
               <ModelTable rows={breakdown.byModel} />
+            </div>
+          )}
+
+          {breakdown.bySubagent.length > 0 && (
+            <div>
+              <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <span className="text-xs font-semibold text-foreground">
+                  {t("usageBySubagentTitle")}
+                </span>
+                <span className="text-[11px] text-muted">{t("usageBySubagentHint")}</span>
+              </div>
+              <SubagentTable
+                rows={breakdown.bySubagent}
+                total={total}
+                canJump={(row) => cardIndex(row) !== undefined}
+                onPick={pickSubagent}
+              />
             </div>
           )}
 

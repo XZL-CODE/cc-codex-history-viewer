@@ -20,6 +20,7 @@ import { Collapsible } from "./Collapsible";
 import { Markdown } from "./Markdown";
 import { MarkText } from "./MarkText";
 import { AttachmentBlock, ToolResultBlock, ToolUseBlock } from "./ToolBlock";
+import { subagentCardKey, type SubagentCardUsage } from "./SubagentUsage";
 
 export type RenderMode = "rendered" | "raw";
 
@@ -97,12 +98,15 @@ function BlockView({
   markdown,
   toolMarkdown,
   regex,
+  subagentUsage,
 }: {
   block: ContentBlock;
   markdown: boolean;
   /** 工具块里模型写的 Markdown（子代理报告、计划）是否渲染；只跟随开关，不看消息角色 */
   toolMarkdown: boolean;
   regex: RegExp | null;
+  /** 工具卡片派出的子代理的用量 */
+  subagentUsage?: SubagentCardUsage;
 }) {
   const t = useT();
   switch (block.kind) {
@@ -111,7 +115,14 @@ function BlockView({
     case "thinking":
       return <ThinkingBlock block={block} markdown={markdown} regex={regex} />;
     case "tool_use":
-      return <ToolUseBlock block={block} markdown={toolMarkdown} regex={regex} />;
+      return (
+        <ToolUseBlock
+          block={block}
+          markdown={toolMarkdown}
+          regex={regex}
+          subagentUsage={subagentUsage}
+        />
+      );
     case "tool_result":
       return <ToolResultBlock block={block} markdown={toolMarkdown} regex={regex} />;
     case "attachment":
@@ -186,11 +197,14 @@ export const MessageBubble = memo(function MessageBubble({
   highlighted,
   renderMode,
   regex,
+  subagentCards,
 }: {
   message: ChatMessage;
   highlighted: boolean;
   renderMode: RenderMode;
   regex: RegExp | null;
+  /** 工具卡片键 → 这次调用派出的子代理用量（只在对话详情页有） */
+  subagentCards?: Map<string, SubagentCardUsage>;
 }) {
   const t = useT();
   const { copied, copy } = useCopy();
@@ -243,6 +257,7 @@ export const MessageBubble = memo(function MessageBubble({
             markdown={markdown}
             toolMarkdown={renderMode === "rendered"}
             regex={regex}
+            subagentUsage={subagentCards?.get(subagentCardKey(message.uuid, index))}
           />
         ))}
       </div>

@@ -69,3 +69,5 @@ assistant 角色但不是模型输出）；一条消息只保留第一个 count�
 
 - [Codex 子代理的用量并入根会话](../proposed/2026-12-01-codex-subagent-usage.md)：Codex
   子代理的归属与复制历史的指纹。
+- [用量明细按子代理拆分](../proposed/2026-12-01-subagent-usage-breakdown.md)：按子代理表与
+  工具卡片上的子代理用量。

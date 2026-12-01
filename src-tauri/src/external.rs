@@ -201,6 +201,7 @@ fn parse_normalized(text: &str) -> Result<ParsedExport, String> {
             messages,
             usage: Default::default(),
             usage_breakdown: Default::default(),
+            spawn_calls: Vec::new(),
         },
         title,
         meta_messages: meta.messages,
@@ -777,6 +778,7 @@ pub fn dialogue_only(detail: &ConversationDetail) -> ConversationDetail {
         messages,
         usage: detail.usage.clone(),
         usage_breakdown: detail.usage_breakdown.clone(),
+        spawn_calls: detail.spawn_calls.clone(),
     }
 }
 
@@ -1502,6 +1504,7 @@ mod tests {
                 ..Default::default()
             },
             usage_breakdown: UsageBreakdown::default(),
+            spawn_calls: Vec::new(),
         }
     }
 

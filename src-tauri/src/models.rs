@@ -186,6 +186,26 @@ pub struct ConversationDetail {
     /// Per-call and per-model split of `usage`, filled with it; see [`UsageBreakdown`].
     #[serde(default)]
     pub usage_breakdown: UsageBreakdown,
+    /// Tool calls in this transcript that started a sub-agent, with the keys their results
+    /// recorded. Parsers fill it; the usage breakdown uses it to tie sub-agents to their cards.
+    #[serde(skip)]
+    pub spawn_calls: Vec<SpawnCall>,
+}
+
+/// A tool call that started a sub-agent (Claude Agent / Task / Workflow, Codex `spawn_agent`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpawnCall {
+    /// The message holding the call's `tool_use` block, and the block's position in it.
+    pub message_uuid: String,
+    pub block_index: usize,
+    /// Claude `tool_use` id / Codex `call_id`.
+    pub tool_use_id: String,
+    /// Claude `toolUseResult.agentId`; Codex multi-agent V1 output `agent_id` (thread id).
+    pub agent_id: Option<String>,
+    /// Claude Workflow `toolUseResult.runId`.
+    pub workflow_run_id: Option<String>,
+    /// Codex multi-agent V2 output `task_name` (the sub-agent's `agent_path`).
+    pub task_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -802,6 +822,31 @@ pub struct UsageCall {
     pub subagent: bool,
 }
 
+/// The tool card in the transcript that started a sub-agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnCard {
+    pub message_uuid: String,
+    pub block_index: usize,
+}
+
+/// One sub-agent file's calls within the session. Name and kind are kept as recorded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentUsage {
+    pub id: String,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub calls: usize,
+    #[serde(flatten)]
+    pub usage: NormalizedUsage,
+    pub total_tokens_including_cache: u64,
+    /// `None` when any of its calls has no known price.
+    pub est_cost_usd: Option<f64>,
+    /// The call that started it, when its record names this sub-agent.
+    pub card: Option<SpawnCard>,
+}
+
 /// The session's attributed calls split by model and, within a model, by reasoning effort.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -834,6 +879,9 @@ pub struct UsageBreakdown {
     pub est_cost_no_cache_usd: f64,
     /// Calls present in this transcript that belong to another session (fork/resume copies).
     pub unattributed_calls: usize,
+    /// One row per sub-agent file, most tokens first.
+    #[serde(default)]
+    pub by_subagent: Vec<SubagentUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

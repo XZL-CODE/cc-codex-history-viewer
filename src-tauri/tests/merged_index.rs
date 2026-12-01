@@ -5,6 +5,7 @@ use cc_history_viewer_lib::indexer;
 use cc_history_viewer_lib::models::{Agent, AgentFilter, UsageStats};
 use cc_history_viewer_lib::parser;
 use cc_history_viewer_lib::state::{ClaudeDataPaths, CodexDataPaths, DataPaths, GeminiDataPaths};
+use cc_history_viewer_lib::usage_detail;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -322,4 +323,194 @@ fn cache_handles_hits_single_file_changes_deletion_and_old_versions() {
     let invalidated = indexer::load_or_build(&tree.paths, Some(&tree.cache));
     assert!(!invalidated.from_cache);
     assert_eq!(invalidated.reparsed_files, 1);
+}
+
+/// One assistant line carrying usage, for a synthetic Claude transcript.
+fn claude_usage_line(uuid: &str, message_id: &str, input: u64, content: &str) -> String {
+    format!(
+        concat!(
+            "{{\"type\":\"assistant\",\"uuid\":\"{uuid}\",\"timestamp\":\"2026-07-17T08:10:00.000Z\",",
+            "\"cwd\":\"/synthetic/shared\",\"message\":{{\"role\":\"assistant\",\"id\":\"{id}\",",
+            "\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{{\"input_tokens\":{input},",
+            "\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":10}},",
+            "\"content\":{content}}}}}\n"
+        ),
+        uuid = uuid,
+        id = message_id,
+        input = input,
+        content = content,
+    )
+}
+
+/// A tool_result line answering `tool_use_id`, with the structured result Claude Code records.
+fn claude_tool_result_line(uuid: &str, tool_use_id: &str, tool_use_result: &str) -> String {
+    format!(
+        concat!(
+            "{{\"type\":\"user\",\"uuid\":\"{uuid}\",\"timestamp\":\"2026-07-17T08:10:01.000Z\",",
+            "\"cwd\":\"/synthetic/shared\",\"toolUseResult\":{result},",
+            "\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",",
+            "\"tool_use_id\":\"{id}\",\"content\":\"launched\"}}]}}}}\n"
+        ),
+        uuid = uuid,
+        id = tool_use_id,
+        result = tool_use_result,
+    )
+}
+
+#[test]
+fn claude_subagents_are_split_by_file_and_tied_to_the_calls_that_started_them() {
+    let tree = SyntheticTree::new();
+    let mut main = OpenOptions::new()
+        .append(true)
+        .open(&tree.claude_rollout)
+        .expect("open main transcript");
+    let lines = [
+        claude_usage_line(
+            "call-agent",
+            "msg-call-agent",
+            1,
+            "[{\"type\":\"text\",\"text\":\"Delegating.\"},{\"type\":\"tool_use\",\"id\":\"toolu_agent\",\"name\":\"Agent\",\"input\":{\"description\":\"Check\"}}]",
+        ),
+        claude_tool_result_line("result-agent", "toolu_agent", "{\"agentId\":\"aaa111\",\"status\":\"completed\"}"),
+        claude_usage_line(
+            "call-explore",
+            "msg-call-explore",
+            1,
+            "[{\"type\":\"tool_use\",\"id\":\"toolu_explore\",\"name\":\"Agent\",\"input\":{}}]",
+        ),
+        claude_usage_line(
+            "call-workflow",
+            "msg-call-workflow",
+            1,
+            "[{\"type\":\"tool_use\",\"id\":\"toolu_workflow\",\"name\":\"Workflow\",\"input\":{}}]",
+        ),
+        claude_tool_result_line("result-workflow", "toolu_workflow", "{\"runId\":\"wf_test-1\",\"status\":\"async_launched\"}"),
+        claude_usage_line(
+            "call-bash",
+            "msg-call-bash",
+            1,
+            "[{\"type\":\"tool_use\",\"id\":\"toolu_bash\",\"name\":\"Bash\",\"input\":{}}]",
+        ),
+        claude_tool_result_line("result-bash", "toolu_bash", "{\"agentId\":\"eee555\"}"),
+    ];
+    main.write_all(lines.concat().as_bytes())
+        .expect("append spawn calls");
+
+    let session = tree
+        .paths
+        .claude
+        .projects
+        .join("shared/shared-session/subagents");
+    let text = "[{\"type\":\"text\",\"text\":\"Sub-agent answer.\"}]";
+    write_file(
+        &session.join("agent-aaa111.jsonl"),
+        &claude_usage_line("a1", "msg-a1", 4_000, text),
+    );
+    write_file(
+        &session.join("agent-bbb222.jsonl"),
+        &claude_usage_line("b1", "msg-b1", 3_000, text),
+    );
+    write_file(
+        &session.join("agent-bbb222.meta.json"),
+        "{\"agentType\":\"Explore\",\"description\":\"Find the parser\",\"toolUseId\":\"toolu_explore\"}",
+    );
+    let run = session.join("workflows/wf_test-1");
+    write_file(
+        &run.join("agent-ccc333.jsonl"),
+        &claude_usage_line("c1", "msg-c1", 2_000, text),
+    );
+    write_file(
+        &run.join("agent-ccc333.meta.json"),
+        "{\"agentType\":\"workflow-subagent\",\"description\":\"review:one\",\"workflowPhase\":\"Review\"}",
+    );
+    write_file(
+        &run.join("agent-ddd444.jsonl"),
+        &claude_usage_line("d1", "msg-d1", 1_000, text),
+    );
+    write_file(
+        &run.join("journal.jsonl"),
+        "{\"type\":\"started\",\"agentId\":\"ccc333\"}\n",
+    );
+    write_file(
+        &session.join("agent-eee555.jsonl"),
+        &claude_usage_line("e1", "msg-e1", 500, text),
+    );
+
+    let index = indexer::load_or_build(&tree.paths, None);
+    let calls = index.session_calls(Agent::Claude, "shared-session");
+    let mut detail = parser::parse_conversation_detail(&tree.claude_rollout).unwrap();
+    usage_detail::attach_usage_breakdown(&mut detail, &calls);
+
+    let rows = &detail.usage_breakdown.by_subagent;
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["aaa111", "bbb222", "ccc333", "ddd444", "eee555"],
+        "most tokens first"
+    );
+    let row = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row("aaa111").name, None, "no meta.json: id only");
+    assert_eq!(row("bbb222").name.as_deref(), Some("Find the parser"));
+    assert_eq!(row("bbb222").kind.as_deref(), Some("Explore"));
+    assert_eq!(row("ccc333").kind.as_deref(), Some("workflow-subagent"));
+    assert_eq!(row("aaa111").total_tokens_including_cache, 4_010);
+    assert!(row("aaa111").est_cost_usd.is_some());
+
+    let card = |id: &str| {
+        row(id).card.as_ref().map(|card| {
+            let message = detail
+                .messages
+                .iter()
+                .find(|message| message.uuid == card.message_uuid)
+                .expect("card message present");
+            (
+                card.message_uuid.as_str(),
+                message.blocks[card.block_index].tool_name.as_deref(),
+            )
+        })
+    };
+    assert_eq!(
+        card("aaa111"),
+        Some(("call-agent", Some("Agent"))),
+        "toolUseResult.agentId"
+    );
+    assert_eq!(
+        row("aaa111").card.as_ref().unwrap().block_index,
+        1,
+        "after the text block"
+    );
+    assert_eq!(
+        card("bbb222"),
+        Some(("call-explore", Some("Agent"))),
+        "meta.json toolUseId"
+    );
+    assert_eq!(
+        card("ccc333"),
+        Some(("call-workflow", Some("Workflow"))),
+        "workflow run id"
+    );
+    assert_eq!(
+        card("ddd444"),
+        card("ccc333"),
+        "a run's agents share the Workflow card"
+    );
+    assert_eq!(
+        card("eee555"),
+        None,
+        "a Bash result naming it is not a spawn call"
+    );
+
+    let subagent_tokens: u64 = calls
+        .iter()
+        .filter(|(_, subagent)| subagent.is_some())
+        .map(|(call, _)| call.usage.total_tokens_including_cache())
+        .sum();
+    let row_tokens: u64 = rows
+        .iter()
+        .map(|row| row.total_tokens_including_cache)
+        .sum();
+    assert_eq!(
+        row_tokens, subagent_tokens,
+        "rows add up to the sub-agent calls"
+    );
 }

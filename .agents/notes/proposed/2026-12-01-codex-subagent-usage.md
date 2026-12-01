@@ -34,6 +34,10 @@ Codex 的子代理（Ultra 主动派生、`spawn_agent`、`/review`、自动审�
 里只有历史记录的提示词保留；没有 `session_id` 的子代理与孙代理按 `parent_thread_id`
 上溯并入根会话，fixture 全部会话之和等于全局总量。未用真实 Codex 数据验证。
 
+随 v0.17.1 发布（2026-12-01 08:10 UTC，macOS universal、Windows NSIS / MSI），`latest.json`
+核对通过：版本 0.17.1，7 个平台条目都带签名，`history` 首项为本版。
+
 ## Related notes
 
 - [对话详情的 Token 用量明细](../implemented/2026-09-28-conversation-usage-breakdown.md)
+- [用量明细按子代理拆分](./2026-12-01-subagent-usage-breakdown.md)

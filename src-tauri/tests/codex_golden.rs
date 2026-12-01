@@ -4,6 +4,7 @@ use cc_history_viewer_lib::codex_parser;
 use cc_history_viewer_lib::indexer;
 use cc_history_viewer_lib::models::{Agent, AgentFilter, PromptOrigin};
 use cc_history_viewer_lib::state::{ClaudeDataPaths, CodexDataPaths, DataPaths, GeminiDataPaths};
+use cc_history_viewer_lib::usage_detail;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -401,7 +402,7 @@ fn codex_only_index_filters_subagents_deduplicates_usage_and_reuses_cache() {
     let subagent_calls: Vec<u64> = first
         .session_calls(Agent::Codex, "codex-current-0001")
         .iter()
-        .filter(|(_, subagent)| *subagent)
+        .filter(|(_, subagent)| subagent.is_some())
         .map(|(call, _)| call.usage.total_tokens_including_cache())
         .collect();
     assert_eq!(
@@ -591,7 +592,7 @@ fn forked_sub_agent_counts_only_its_own_calls_in_the_root_conversation() {
     assert_eq!(calls.len(), 4, "three root calls plus one sub-agent call");
     let subagent_tokens: u64 = calls
         .iter()
-        .filter(|(_, subagent)| *subagent)
+        .filter(|(_, subagent)| subagent.is_some())
         .map(|(call, _)| call.usage.total_tokens_including_cache())
         .sum();
     assert_eq!(
@@ -669,6 +670,141 @@ fn sub_agents_without_session_id_roll_up_through_their_parents_to_the_root() {
     assert_eq!(root.session_id, ROOT);
     assert_eq!(root.usage.total_tokens_including_cache, 1_100 + 550 + 220);
     let calls = index.session_calls(Agent::Codex, ROOT);
-    assert_eq!(calls.iter().filter(|(_, subagent)| *subagent).count(), 2);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(_, subagent)| subagent.is_some())
+            .count(),
+        2
+    );
     assert!(index.session_calls(Agent::Codex, CHILD).is_empty());
+}
+
+#[test]
+fn spawn_agent_outputs_tie_codex_sub_agents_to_their_cards() {
+    const ROOT: &str = "90909090-9090-9090-9090-909090909090";
+    const WORKER: &str = "91919191-9191-9191-9191-919191919191";
+    const REVIEWER: &str = "92929292-9292-9292-9292-929292929292";
+    const REVIEW: &str = "93939393-9393-9393-9393-939393939393";
+    let home = TemporaryCodexHome::new();
+    let line = |timestamp: &str, kind: &str, payload: serde_json::Value| {
+        serde_json::json!({ "timestamp": timestamp, "type": kind, "payload": payload }).to_string()
+    };
+    let usage = |input: u64| token_count([input, 0, 10, 0], [input, 0, 10, 0]);
+    let root_file = format!("sessions/2026/04/05/rollout-2026-04-05T10-00-00-{ROOT}.jsonl");
+    home.write(
+        &root_file,
+        &[
+            session_meta(
+                "2026-04-05T10:00:00.000Z",
+                &format!("\"session_id\":\"{ROOT}\",\"id\":\"{ROOT}\",\"source\":\"cli\""),
+            ),
+            turn_start("2026-04-05T10:00:01.000Z", "turn-root"),
+            turn_context("2026-04-05T10:00:01.001Z", "turn-root"),
+            event("2026-04-05T10:00:02.000Z", &usage(100)),
+            line(
+                "2026-04-05T10:00:03.000Z",
+                "response_item",
+                serde_json::json!({"type": "function_call", "call_id": "call-v1", "name": "spawn_agent", "arguments": "{}"}),
+            ),
+            line(
+                "2026-04-05T10:00:04.000Z",
+                "response_item",
+                serde_json::json!({"type": "function_call_output", "call_id": "call-v1",
+                    "output": format!("{{\"agent_id\":\"{WORKER}\",\"nickname\":\"Ada\"}}")}),
+            ),
+            line(
+                "2026-04-05T10:00:05.000Z",
+                "response_item",
+                serde_json::json!({"type": "function_call", "call_id": "call-v2", "name": "spawn_agent", "arguments": "{}"}),
+            ),
+            line(
+                "2026-04-05T10:00:06.000Z",
+                "response_item",
+                serde_json::json!({"type": "function_call_output", "call_id": "call-v2",
+                    "output": {"content": "{\"task_name\":\"/root/reviewer\"}", "success": true}}),
+            ),
+            line(
+                "2026-04-05T10:00:07.000Z",
+                "response_item",
+                serde_json::json!({"type": "function_call", "call_id": "call-shell", "name": "shell", "arguments": "{}"}),
+            ),
+            line(
+                "2026-04-05T10:00:08.000Z",
+                "response_item",
+                serde_json::json!({"type": "function_call_output", "call_id": "call-shell",
+                    "output": format!("{{\"agent_id\":\"{REVIEW}\"}}")}),
+            ),
+        ],
+    );
+    let child = |id: &str, minute: u32, fields: &str, input: u64| {
+        home.write(
+            &format!("sessions/2026/04/05/rollout-2026-04-05T10-{minute:02}-00-{id}.jsonl"),
+            &[
+                session_meta(
+                    &format!("2026-04-05T10:{minute:02}:00.000Z"),
+                    &format!("\"session_id\":\"{ROOT}\",\"id\":\"{id}\",{fields}"),
+                ),
+                turn_start(
+                    &format!("2026-04-05T10:{minute:02}:01.000Z"),
+                    &format!("turn-{id}"),
+                ),
+                turn_context(
+                    &format!("2026-04-05T10:{minute:02}:01.001Z"),
+                    &format!("turn-{id}"),
+                ),
+                event(&format!("2026-04-05T10:{minute:02}:02.000Z"), &usage(input)),
+            ],
+        );
+    };
+    child(
+        WORKER,
+        1,
+        &format!("\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{ROOT}\",\"depth\":1,\"agent_nickname\":\"Ada\",\"agent_role\":\"worker\"}}}}}}"),
+        3_000,
+    );
+    child(
+        REVIEWER,
+        2,
+        &format!("\"agent_path\":\"/root/reviewer\",\"agent_role\":\"reviewer\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{ROOT}\",\"depth\":1}}}}}}"),
+        2_000,
+    );
+    child(REVIEW, 3, "\"source\":{\"subagent\":\"review\"}", 1_000);
+
+    let index = indexer::load_or_build(&home.paths(), None);
+    let mut detail =
+        codex_parser::parse_rollout_detail(&home.root.join(&root_file)).expect("root detail");
+    usage_detail::attach_usage_breakdown(&mut detail, &index.session_calls(Agent::Codex, ROOT));
+
+    let rows = &detail.usage_breakdown.by_subagent;
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.id.as_str(),
+                row.name.as_deref(),
+                row.kind.as_deref(),
+                row.card.as_ref().map(|card| card.message_uuid.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (WORKER, Some("Ada"), Some("worker"), Some("call-v1")),
+            (REVIEWER, None, Some("reviewer"), Some("call-v2")),
+            (REVIEW, None, Some("review"), None),
+        ],
+        "V1 agent_id and V2 task_name link; a shell output naming a thread does not"
+    );
+    let card = rows[0].card.as_ref().unwrap();
+    let message = detail
+        .messages
+        .iter()
+        .find(|message| message.uuid == card.message_uuid)
+        .unwrap();
+    assert_eq!(
+        message.blocks[card.block_index].tool_name.as_deref(),
+        Some("spawn_agent")
+    );
 }
