@@ -1,10 +1,9 @@
 //! Conservative API-equivalent model pricing.
 //!
 //! Rates are USD per million tokens at each model's standard list price (introductory or
-//! promotional prices are not used). Claude and Codex rates were checked against the Anthropic
-//! and OpenAI model pricing pages on 2026-07-17, with Claude Opus 5.5 / Sonnet 5.5 and the
-//! Gemini rates added on 2026-11-26 from the Anthropic and Gemini API pricing pages. Unknown or
-//! ambiguous model IDs intentionally return `None`.
+//! promotional prices are not used). Claude and Codex rates were last checked against the
+//! Anthropic and OpenAI API pricing pages on 2026-12-01, and the Gemini rates against the Gemini
+//! API pricing page on 2026-11-26. Unknown or ambiguous model IDs intentionally return `None`.
 
 use crate::models::{Agent, CostParts, NormalizedUsage};
 use chrono::NaiveDate;
@@ -19,14 +18,49 @@ struct Rate {
     /// 1-hour cache write rate (Claude: 2x input). Codex never records cache writes.
     cache_write_1h: f64,
     output: f64,
-    long_context_threshold: Option<u64>,
+    long_context: Option<LongContext>,
 }
 
+/// Higher rates once a single request's prompt passes a threshold.
+#[derive(Clone, Copy)]
+struct LongContext {
+    threshold: u64,
+    input_multiplier: f64,
+    output_multiplier: f64,
+    /// Whether cache writes count towards the prompt length (Claude), or only uncached input
+    /// and cache reads (OpenAI).
+    counts_cache_writes: bool,
+}
+
+/// OpenAI: over 272K input tokens, input and cached input cost 2x and output 1.5x.
+const OPENAI_LONG_CONTEXT: LongContext = LongContext {
+    threshold: 272_000,
+    input_multiplier: 2.0,
+    output_multiplier: 1.5,
+    counts_cache_writes: false,
+};
+
+/// Claude Haiku 5.5: prompts over 100K tokens (cache reads and writes included) cost 5x.
+const HAIKU_5_5_LONG_CONTEXT: LongContext = LongContext {
+    threshold: 100_000,
+    input_multiplier: 5.0,
+    output_multiplier: 5.0,
+    counts_cache_writes: true,
+};
+
 const CLAUDE_RATES: &[Rate] = &[
+    // Cache hits on Fable 5.2 and 5.1 are 0.025x input.
+    rate("claude-fable-5-2", 8.0, 0.2, 10.0, 40.0),
+    rate("claude-fable-5-1", 10.0, 0.25, 12.5, 50.0),
     rate("claude-fable-5", 10.0, 1.0, 12.5, 50.0),
     // Cache hits on Opus 5.5 and Sonnet 5.5 are 0.05x input.
     rate("claude-opus-5-5", 4.0, 0.2, 5.0, 20.0),
     rate("claude-sonnet-5-5", 2.0, 0.1, 2.5, 10.0),
+    Rate {
+        long_context: Some(HAIKU_5_5_LONG_CONTEXT),
+        ..rate("claude-haiku-5-5", 0.1, 0.01, 0.125, 0.5)
+    },
+    rate("claude-opus-5", 5.0, 0.5, 6.25, 25.0),
     rate("claude-opus-4-8", 5.0, 0.5, 6.25, 25.0),
     rate("claude-opus-4-7", 5.0, 0.5, 6.25, 25.0),
     rate("claude-opus-4-6", 5.0, 0.5, 6.25, 25.0),
@@ -47,7 +81,22 @@ const CLAUDE_RATES: &[Rate] = &[
     rate("claude-3-haiku", 0.25, 0.025, 0.3125, 1.25),
 ];
 
+/// `gpt-5.6-sol` stays unpriced: on 2026-12-01 the OpenAI pricing page still showed its rate next
+/// to a promotion that ended 2026-11-30, without saying whether that is the standard price.
+/// OpenAI also lists cache write rates, but Codex rollouts record no cache writes.
 const CODEX_RATES: &[Rate] = &[
+    openai_long("gpt-6.2-astra", 8.0, 0.4, 40.0),
+    openai_long("gpt-6.2-sol", 2.0, 0.1, 10.0),
+    openai_long("gpt-6.1-sol", 2.0, 0.1, 10.0),
+    openai_long("gpt-6.1-terra", 1.0, 0.05, 5.0),
+    openai_long("gpt-6-astra", 10.0, 1.0, 50.0),
+    openai_long("gpt-6-sol", 2.0, 0.2, 10.0),
+    openai_long("gpt-6-luna", 0.1, 0.01, 0.5),
+    openai_long("gpt-5.6-terra", 2.0, 0.2, 12.0),
+    openai_long("gpt-5.6-luna", 0.2, 0.02, 1.2),
+    // Pro models have no cached-input rate.
+    openai_long("gpt-5.5-pro", 30.0, 30.0, 180.0),
+    openai_long("gpt-5.4-pro", 30.0, 30.0, 180.0),
     openai_long("gpt-5.5", 5.0, 0.5, 30.0),
     openai("gpt-5.4-mini", 0.75, 0.075, 4.5),
     openai("gpt-5.4-nano", 0.2, 0.02, 1.25),
@@ -102,7 +151,7 @@ const fn rate(
         cache_write,
         cache_write_1h: input * 2.0,
         output,
-        long_context_threshold: None,
+        long_context: None,
     }
 }
 
@@ -112,7 +161,7 @@ const fn openai(model: &'static str, input: f64, cached_input: f64, output: f64)
 
 const fn openai_long(model: &'static str, input: f64, cached_input: f64, output: f64) -> Rate {
     Rate {
-        long_context_threshold: Some(272_000),
+        long_context: Some(OPENAI_LONG_CONTEXT),
         ..openai(model, input, cached_input, output)
     }
 }
@@ -222,14 +271,18 @@ pub fn estimate_cost_without_cache(
     )
 }
 
-/// Long-context surcharge (OpenAI models with a threshold): (input, output) multipliers.
+/// Long-context surcharge for models with a threshold: (input, output) multipliers.
 fn multipliers(rate: Rate, usage: NormalizedUsage) -> (f64, f64) {
-    let input_total = usage.uncached_input.saturating_add(usage.cache_read);
-    let long_context = rate
-        .long_context_threshold
-        .is_some_and(|threshold| input_total > threshold);
-    if long_context {
-        (2.0, 1.5)
+    let Some(long) = rate.long_context else {
+        return (1.0, 1.0);
+    };
+    let prompt = if long.counts_cache_writes {
+        usage.context_tokens()
+    } else {
+        usage.uncached_input.saturating_add(usage.cache_read)
+    };
+    if prompt > long.threshold {
+        (long.input_multiplier, long.output_multiplier)
     } else {
         (1.0, 1.0)
     }
@@ -370,6 +423,64 @@ mod tests {
     fn ambiguous_or_unknown_models_are_not_priced() {
         assert!(estimate_cost(Agent::Codex, "gpt-5.6-sol", usage(100, 0, 0, 100)).is_none());
         assert!(estimate_cost(Agent::Claude, "unknown-model", usage(100, 0, 0, 100)).is_none());
+    }
+
+    #[test]
+    fn gpt_6_and_5_6_models_use_list_prices_with_the_272k_surcharge() {
+        let cost = |model: &str, call| estimate_cost(Agent::Codex, model, call).unwrap();
+        // 200K prompt tokens: standard rates. 2M prompt tokens: over 272K, so input and cached
+        // input cost 2x and output 1.5x.
+        let short = usage(100_000, 100_000, 0, 100_000);
+        let long = usage(1_000_000, 1_000_000, 0, 1_000_000);
+        for (model, input, cached, output) in [
+            ("gpt-6.2-astra", 8.0, 0.4, 40.0),
+            ("gpt-6.2-sol", 2.0, 0.1, 10.0),
+            ("gpt-6.1-sol", 2.0, 0.1, 10.0),
+            ("gpt-6.1-terra", 1.0, 0.05, 5.0),
+            ("gpt-6-astra", 10.0, 1.0, 50.0),
+            ("gpt-6-sol", 2.0, 0.2, 10.0),
+            ("gpt-6-luna", 0.1, 0.01, 0.5),
+            ("gpt-5.6-terra", 2.0, 0.2, 12.0),
+            ("gpt-5.6-luna", 0.2, 0.02, 1.2),
+            ("gpt-5.5-pro", 30.0, 30.0, 180.0),
+            ("gpt-5.4-pro", 30.0, 30.0, 180.0),
+        ] {
+            let standard = (input + cached + output) / 10.0;
+            assert!((cost(model, short) - standard).abs() < 1e-9, "{model}");
+            let surcharged = input * 2.0 + cached * 2.0 + output * 1.5;
+            assert!((cost(model, long) - surcharged).abs() < 1e-9, "{model}");
+        }
+        // The pricing page lists gpt-6.2-astra over 272K at 16 / 0.80 / 60.
+        assert!((cost("gpt-6.2-astra", long) - (16.0 + 0.8 + 60.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn claude_fable_5_2_and_5_1_do_not_fall_back_to_fable_5() {
+        let call = usage(1_000_000, 1_000_000, 1_000_000, 1_000_000);
+        let fable_52 = estimate_cost(Agent::Claude, "claude-fable-5-2", call).unwrap();
+        assert!((fable_52 - (8.0 + 0.2 + 10.0 + 40.0)).abs() < 1e-9);
+        let fable_51 = estimate_cost(Agent::Claude, "claude-fable-5-1", call).unwrap();
+        assert!((fable_51 - (10.0 + 0.25 + 12.5 + 50.0)).abs() < 1e-9);
+        let fable_5 = estimate_cost(Agent::Claude, "claude-fable-5", call).unwrap();
+        assert!((fable_5 - (10.0 + 1.0 + 12.5 + 50.0)).abs() < 1e-9);
+        let opus_5 = estimate_cost(Agent::Claude, "claude-opus-5", call).unwrap();
+        assert!((opus_5 - (5.0 + 0.5 + 6.25 + 25.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn claude_haiku_5_5_prompts_over_100k_including_cache_cost_5x() {
+        let short = usage(50_000, 30_000, 20_000, 10_000);
+        let cost = estimate_cost(Agent::Claude, "claude-haiku-5-5", short).unwrap();
+        let expected =
+            (50_000.0 * 0.1 + 30_000.0 * 0.01 + 20_000.0 * 0.125 + 10_000.0 * 0.5) / 1_000_000.0;
+        assert!((cost - expected).abs() < 1e-12);
+
+        // 100,001 prompt tokens only because the cache write counts.
+        let long = usage(50_000, 30_000, 20_001, 10_000);
+        let cost = estimate_cost(Agent::Claude, "claude-haiku-5-5", long).unwrap();
+        let expected =
+            (50_000.0 * 0.5 + 30_000.0 * 0.05 + 20_001.0 * 0.625 + 10_000.0 * 2.5) / 1_000_000.0;
+        assert!((cost - expected).abs() < 1e-12);
     }
 
     #[test]
