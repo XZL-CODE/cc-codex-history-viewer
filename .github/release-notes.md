@@ -1,7 +1,5 @@
-## v0.17.1 更新内容 / What's new
+## v0.18.0 更新内容 / What's new
 
-- **Codex 子代理的用量并入根会话**：Codex 派生的子代理（包括 Ultra 推理档位主动派生的）的调用都计入发起它的根会话，在 Token 用量明细里标为子代理；旧版 Codex 写的子代理记录也能找到根会话。子代理比根会话结束得晚时，根会话不再从会话列表消失，它在 `history.jsonl` 里的提示词也不再丢失。
-- **修正 Codex 重复计数**：Codex fork 会话或派生子代理时会把已有历史复制进新文件，这些复制的调用以前会被再算一次并标成子代理。现在只计一次，有 fork 或子代理的 Codex 会话，总量与子代理占比会降到实际值。升级后首次启动会全量重建一次索引。
+- **Token 用量明细按子代理拆分**：有子代理的会话，用量明细里多了「按子代理」表，每个子代理一行，显示名称、类型、调用次数、Token、估算成本和占比，按 Token 从多到少排序；点击一行跳到派出它的那次工具调用。Claude Code 的 Agent、Workflow（ultracode）和 Codex 的 spawn_agent 卡片上直接显示所派子代理的 Token 与成本，Workflow 卡片显示这次 run 全部子代理的合计。升级后首次启动会全量重建一次索引。
 
-- **Codex sub-agent usage rolls into the root conversation**: calls made by Codex sub-agents, including those Ultra reasoning effort spawns on its own, count toward the root conversation that started them and are marked as sub-agent calls in the token usage details; sub-agent records written by older Codex versions are linked to their root too. A root conversation no longer disappears from the session list when a sub-agent finishes after it, and its prompts from `history.jsonl` are no longer dropped.
-- **Codex double counting fixed**: when Codex forks a conversation or spawns a sub-agent it copies the existing history into the new file, and those copied calls used to be counted again as sub-agent usage. They now count once, so Codex sessions with forks or sub-agents show lower, accurate totals and sub-agent shares. The first launch after upgrading rebuilds the index once.
+- **Token usage split by sub-agent**: sessions with sub-agents get a "By sub-agent" table in the token usage details, one row per sub-agent with its name, type, calls, tokens, estimated cost and share, most tokens first; click a row to jump to the tool call that started it. Claude Code Agent and Workflow (ultracode) cards and Codex spawn_agent cards show the tokens and cost of the sub-agents they started, and a Workflow card totals every sub-agent of that run. The first launch after upgrading rebuilds the index once.
