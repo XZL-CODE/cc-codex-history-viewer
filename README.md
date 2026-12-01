@@ -80,7 +80,7 @@ The settings view reports configured and resolved paths separately for each prod
 - Assistant messages and function/custom tool calls come from `response_item`. Unknown events are ignored.
 - Old rollouts containing only `session_meta` and `response_item` remain readable without model or token data.
 - The `ts` field in `history.jsonl` accepts Unix seconds or milliseconds. One malformed JSONL line does not abort the file or index.
-- Automatic subagent prompts and sessions are excluded from default prompt/session statistics, while their actual model calls remain in token usage under the subagent `cwd`.
+- Automatic subagent prompts and sessions are excluded from default prompt/session statistics, while their actual model calls remain in token usage under the subagent `cwd` and roll up into the root conversation like Claude sub-agents: a sub-agent's `session_meta.session_id` is the root thread's ID, and older rollouts without it name their parent in `parent_thread_id`, followed up to the root. The root's own rollout stays the listed session and keeps its `history.jsonl` prompts even when a sub-agent finishes later. See the [Agent Note](.agents/notes/proposed/2026-12-01-codex-subagent-usage.md).
 
 Codex JSONL is streamed rather than loaded as a whole, including histories larger than 1 GB, while files continue to be scanned in parallel.
 
@@ -142,7 +142,7 @@ reasoningOutput = thoughts
 
 Codex `input_tokens` already includes cached input. Copied fork/resume/sub-agent usage is removed with a stable event fingerprint independent of file path, a new session ID, and the line timestamp, which Codex rewrites when it copies history (turn id + cumulative usage + the call's usage; older records without those fields fall back to the line timestamp). Cache hit rate is `cacheRead / (uncachedInput + cacheRead)` and displays “—” for a zero denominator.
 
-Per-session usage follows the same deduplication: sessions are visited in start-time order and each call counts in the first session that recorded it, so fork/resume copies stay with the original session and sub-agent calls roll up into their parent session. Session totals therefore add up to the global totals.
+Per-session usage follows the same deduplication: sessions are visited in start-time order and each call counts in the first session that recorded it, so fork/resume copies stay with the original session and sub-agent calls roll up into their parent session (for Codex, the root conversation). Session totals therefore add up to the global totals.
 
 The conversation view's "Token usage details" panel shares that attribution: the index remembers which session owns each unique call, the detail lists every call the session owns (sub-agent transcripts included), and the per-call and per-model token sums equal the session total in the header. The chip on an assistant message comes from that record itself: a Claude call is written as one record per content block and only the first carries usage; a Codex `token_count` event lands on the nearest earlier model-output message (tool results excluded). Calls copied in by resume/fork that belong to another session are greyed out and excluded from every number. Cache saving = cost with every input token at the uncached rate − estimated cost, negative when cache writes outweigh reads.
 
@@ -154,7 +154,7 @@ Codex cost is labelled an **API-equivalent estimate**. It is a reference convers
 
 Claude cache writes are priced by tier: 5-minute at 1.25× the input rate, 1-hour at 2×; records without the split count as 5-minute.
 
-Cache schema **v8** (v8 switches Codex calls to a fingerprint without the line timestamp, so the first launch after upgrading rebuilds the index once) is agent-aware and stores per-file parsed results keyed by product and file identity. Unchanged `mtime` and file-length fingerprints are reused; changed, added, removed, reconfigured, or old-schema entries are rebuilt. The cache lives in this application's data directory and may contain derived prompt text, summaries, and usage.
+Cache schema **v8** (v8 switches Codex calls to a fingerprint without the line timestamp and links older Codex sub-agents to their root, so the first launch after upgrading rebuilds the index once) is agent-aware and stores per-file parsed results keyed by product and file identity. Unchanged `mtime` and file-length fingerprints are reused; changed, added, removed, reconfigured, or old-schema entries are rebuilt. The cache lives in this application's data directory and may contain derived prompt text, summaries, and usage.
 
 The index builds on a background thread and reports progress while other queries wait for the same build. The toolbar refresh and ⌘/Ctrl+R re-parse only files whose fingerprint changed; the full rebuild in Settings ignores the cache. The previous index stays available while a rebuild runs.
 

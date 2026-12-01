@@ -16,7 +16,12 @@ const PROMPT_TRANSITION_DEDUP_WINDOW_MS: u64 = 5 * 60 * 1_000;
 
 #[derive(Clone, Debug, Default)]
 struct SessionMeta {
+    /// `session_id` (the root thread since Codex 0.142.0), else the thread's own `id`.
     id: String,
+    /// The thread's own `id`.
+    thread_id: String,
+    /// Immediate parent thread of a spawned sub-agent.
+    parent_thread_id: Option<String>,
     cwd: Option<String>,
     git_branch: Option<String>,
     cli_version: Option<String>,
@@ -132,9 +137,8 @@ impl RolloutAccumulator {
     }
 
     fn process_session_meta(&mut self, payload: &Value, top_timestamp: Option<i64>) {
-        let id = nonempty_string(payload.get("session_id"))
-            .or_else(|| nonempty_string(payload.get("id")))
-            .unwrap_or_default();
+        let thread_id = nonempty_string(payload.get("id")).unwrap_or_default();
+        let id = nonempty_string(payload.get("session_id")).unwrap_or_else(|| thread_id.clone());
         let cwd = nonempty_string(payload.get("cwd"));
         let source_value = payload.get("source");
         let is_subagent = matches!(
@@ -152,11 +156,18 @@ impl RolloutAccumulator {
             Some(Value::Object(_)) => Some("other".to_string()),
             _ => None,
         };
+        let parent_thread_id = source_value
+            .and_then(|source| source.get("subagent").or_else(|| source.get("sub_agent")))
+            .and_then(|subagent| subagent.get("thread_spawn"))
+            .and_then(|spawn| nonempty_string(spawn.get("parent_thread_id")))
+            .or_else(|| nonempty_string(payload.get("parent_thread_id")));
         let git_branch = payload
             .get("git")
             .and_then(|git| nonempty_string(git.get("branch")));
         let meta = SessionMeta {
             id: id.clone(),
+            thread_id,
+            parent_thread_id,
             cwd: cwd.clone(),
             git_branch,
             cli_version: nonempty_string(payload.get("cli_version")),
@@ -709,6 +720,12 @@ impl RolloutAccumulator {
             }
         }
 
+        // A sub-agent's `session_id` names the root conversation. Rollouts written before that
+        // field existed carry only the thread's own id, so they name the immediate parent and the
+        // index follows the chain to the root.
+        let parent_session_id = (primary.is_subagent && primary.id == primary.thread_id)
+            .then(|| primary.parent_thread_id.clone())
+            .flatten();
         let result = ConvFileResult {
             agent: Agent::Codex,
             path: path.to_path_buf(),
@@ -719,7 +736,7 @@ impl RolloutAccumulator {
             source: primary.source.clone(),
             models: self.models,
             is_subagent: primary.is_subagent,
-            parent_session_id: None,
+            parent_session_id,
             project_hash: None,
             started_at,
             ended_at,
@@ -1381,6 +1398,10 @@ mod tests {
         let child = parse_rollout_file(&child.0).unwrap();
         assert_eq!(child.session_id, ROOT);
         assert!(child.is_subagent);
+        assert_eq!(
+            child.parent_session_id, None,
+            "session_id already names the root"
+        );
 
         let parent_keys: Vec<&str> = parent
             .usage_entries
@@ -1599,6 +1620,11 @@ mod tests {
         ))
         .unwrap();
         assert!(subagent.is_subagent);
+        assert_eq!(
+            subagent.parent_session_id.as_deref(),
+            Some("codex-current-0001"),
+            "a rollout without session_id names its parent thread"
+        );
         assert_eq!(subagent.usage_entries.len(), 1);
         assert_eq!(
             subagent.usage_entries[0].project,

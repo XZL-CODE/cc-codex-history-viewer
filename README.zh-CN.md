@@ -101,7 +101,7 @@ Antigravity CLI 与 Gemini CLI 共用 `<GEMINI_ROOT>`：设置中的 `geminiData
 - 从 `response_item` 提取助手消息、函数或自定义工具调用及结果；未知事件会被忽略。
 - 旧 rollout 可以只有 `session_meta` 和 `response_item`，缺少模型与 Token 时仍可浏览。
 - `history.jsonl` 的 `ts` 同时接受 Unix 秒和毫秒。单行 JSON 损坏不会使整个文件或索引失败。
-- 默认 Prompt 与会话统计排除自动生成的 sub-agent Prompt；sub-agent 的真实模型调用仍计入 Token，并归属其自身 `cwd`。
+- 默认 Prompt 与会话统计排除自动生成的 sub-agent Prompt；sub-agent 的真实模型调用仍计入 Token，按项目统计归属其自身 `cwd`，并与 Claude 子代理一样并入根会话：子代理 `session_meta.session_id` 就是根线程 ID，没有该字段的旧版 rollout 按 `parent_thread_id` 逐级上溯到根会话。子代理比根会话结束得晚时，会话列表与 `history.jsonl` 提示词仍以根会话自己的 rollout 为准。设计决定见 [Agent Note：Codex 子代理的用量并入根会话](.agents/notes/proposed/2026-12-01-codex-subagent-usage.md)。
 
 Codex 文件已可能超过 1 GB。解析器逐行读取，不会先把整个 JSONL 加载进内存；会话文件仍按文件并行扫描。
 
@@ -199,7 +199,7 @@ cacheRead / (uncachedInput + cacheRead)
 
 分母为 0 时显示“—”。概览、按天、按模型和按项目的总 Token 均使用同一公式。
 
-每个会话的 Token 与成本按同一去重规则归属：按会话开始时间顺序，一条调用首次出现在哪个会话就计入哪个会话，fork/resume 复制的历史调用只计入原会话；子代理的调用并入父会话。因此各会话之和等于全局总量。
+每个会话的 Token 与成本按同一去重规则归属：按会话开始时间顺序，一条调用首次出现在哪个会话就计入哪个会话，fork/resume 复制的历史调用只计入原会话；子代理的调用并入父会话（Codex 为根会话）。因此各会话之和等于全局总量。
 
 对话详情页的「Token 用量明细」面板与这套归属完全同源：索引记住每条唯一调用属于哪个会话，详情按此列出本会话的全部调用（含子代理文件里的调用），按调用与按模型的 Token 之和都等于页头的会话总量。每条助手消息上的用量标签来自该记录自身：Claude 一次调用按内容块拆成多条记录，只有首条带用量；Codex 的 `token_count` 事件归到它前面最近一条模型输出的消息（工具结果不算）。由 resume/fork 复制进来、已计入原会话的调用会灰显标注，不计入本会话的任何数字。缓存节省 = 全部输入按非缓存价计的成本 − 估算成本，缓存写多于读时为负。
 
@@ -215,7 +215,7 @@ Claude 缓存写按 5 分钟档（输入价 ×1.25）与 1 小时档（输入价
 
 ## 增量缓存
 
-索引缓存 schema 为 **v8**（v8 改用不含行时间戳的 Codex 调用指纹，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
+索引缓存 schema 为 **v8**（v8 改用不含行时间戳的 Codex 调用指纹，并把旧版 Codex 子代理关联到根会话，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
 
 缓存写在本应用的系统数据目录，不写入 `~/.claude` 或 `~/.codex`。缓存是本地派生数据，可能含解析后的 Prompt、消息摘要和用量；它与原始历史一样应按敏感数据保护。
 

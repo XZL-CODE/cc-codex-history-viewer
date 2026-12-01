@@ -398,6 +398,27 @@ fn codex_only_index_filters_subagents_deduplicates_usage_and_reuses_cache() {
         .iter()
         .all(|project| project.path != "/synthetic/project-subagent"));
 
+    let subagent_calls: Vec<u64> = first
+        .session_calls(Agent::Codex, "codex-current-0001")
+        .iter()
+        .filter(|(_, subagent)| *subagent)
+        .map(|(call, _)| call.usage.total_tokens_including_cache())
+        .collect();
+    assert_eq!(
+        subagent_calls,
+        vec![790],
+        "a sub-agent without session_id rolls into the parent its source names"
+    );
+    let session_sum: u64 = first
+        .sessions
+        .iter()
+        .map(|session| session.usage.total_tokens_including_cache)
+        .sum();
+    assert_eq!(
+        session_sum, usage.total_tokens_including_cache,
+        "session totals add up to the global total"
+    );
+
     let search_all = indexer::search(&first.prompts, "synthetic", None, true, AgentFilter::Codex);
     assert_eq!(search_all.len(), 4);
     assert!(
@@ -417,16 +438,12 @@ fn codex_only_index_filters_subagents_deduplicates_usage_and_reuses_cache() {
     );
 }
 
-/// A Codex home with a root rollout and a full-history sub-agent whose copied counts carry
-/// spawn-time timestamps, as Codex writes them.
-struct ForkedSubAgentHome {
+/// A synthetic Codex home in a temporary directory.
+struct TemporaryCodexHome {
     root: PathBuf,
 }
 
-impl ForkedSubAgentHome {
-    const ROOT: &'static str = "40404040-4040-4040-4040-404040404040";
-    const CHILD: &'static str = "50505050-5050-5050-5050-505050505050";
-
+impl TemporaryCodexHome {
     fn new() -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -435,53 +452,17 @@ impl ForkedSubAgentHome {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         let root = std::env::temp_dir().join(format!(
-            "coding-agent-history-codex-fork-{}-{nanos}-{sequence}",
+            "coding-agent-history-codex-home-{}-{nanos}-{sequence}",
             std::process::id()
         ));
-        let day = root.join("sessions/2026/04/03");
-        fs::create_dir_all(&day).expect("create synthetic Codex home");
-        let count = |total: [u64; 4], last: [u64; 4]| {
-            format!(
-                "{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":{},\"total_tokens\":{}}},\"last_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":{},\"total_tokens\":{}}}}}}}",
-                total[0], total[1], total[2], total[3], total[0] + total[2],
-                last[0], last[1], last[2], last[3], last[0] + last[2],
-            )
-        };
-        let first = count([1_000, 0, 50, 10], [1_000, 0, 50, 10]);
-        let second = count([2_200, 900, 120, 30], [1_200, 900, 70, 20]);
-        let after_child = count([3_500, 2_000, 160, 40], [1_300, 1_100, 40, 10]);
-        let child_own = count([2_800, 1_500, 150, 35], [600, 600, 30, 5]);
-        let (root_id, child_id) = (Self::ROOT, Self::CHILD);
-        let root_lines = [
-            format!("{{\"timestamp\":\"2026-04-03T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root_id}\",\"id\":\"{root_id}\",\"cwd\":\"/synthetic/fork-root\",\"source\":\"cli\"}}}}"),
-            "{\"timestamp\":\"2026-04-03T10:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}".to_string(),
-            "{\"timestamp\":\"2026-04-03T10:00:01.001Z\",\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-root-1\",\"cwd\":\"/synthetic/fork-root\",\"model\":\"gpt-5.4\",\"effort\":\"high\"}}".to_string(),
-            "{\"timestamp\":\"2026-04-03T10:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Synthetic root request.\"}}".to_string(),
-            format!("{{\"timestamp\":\"2026-04-03T10:00:03.000Z\",\"type\":\"event_msg\",\"payload\":{first}}}"),
-            format!("{{\"timestamp\":\"2026-04-03T10:00:04.000Z\",\"type\":\"event_msg\",\"payload\":{second}}}"),
-            format!("{{\"timestamp\":\"2026-04-03T10:05:00.000Z\",\"type\":\"event_msg\",\"payload\":{after_child}}}"),
-        ];
-        let child_lines = [
-            format!("{{\"timestamp\":\"2026-04-03T10:01:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root_id}\",\"id\":\"{child_id}\",\"forked_from_id\":\"{root_id}\",\"parent_thread_id\":\"{root_id}\",\"cwd\":\"/synthetic/fork-root\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{root_id}\",\"depth\":1}}}}}}}}}}"),
-            format!("{{\"timestamp\":\"2026-04-03T10:01:00.010Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root_id}\",\"id\":\"{root_id}\",\"cwd\":\"/synthetic/fork-root\",\"source\":\"cli\"}}}}"),
-            "{\"timestamp\":\"2026-04-03T10:01:00.011Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}".to_string(),
-            format!("{{\"timestamp\":\"2026-04-03T10:01:00.012Z\",\"type\":\"event_msg\",\"payload\":{first}}}"),
-            format!("{{\"timestamp\":\"2026-04-03T10:01:00.013Z\",\"type\":\"event_msg\",\"payload\":{second}}}"),
-            "{\"timestamp\":\"2026-04-03T10:01:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-child-1\"}}".to_string(),
-            "{\"timestamp\":\"2026-04-03T10:01:01.001Z\",\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-child-1\",\"cwd\":\"/synthetic/fork-root\",\"model\":\"gpt-5.4\",\"effort\":\"high\"}}".to_string(),
-            format!("{{\"timestamp\":\"2026-04-03T10:01:02.000Z\",\"type\":\"event_msg\",\"payload\":{child_own}}}"),
-        ];
-        fs::write(
-            day.join(format!("rollout-2026-04-03T10-00-00-{root_id}.jsonl")),
-            root_lines.join("\n") + "\n",
-        )
-        .expect("write root rollout");
-        fs::write(
-            day.join(format!("rollout-2026-04-03T10-01-00-{child_id}.jsonl")),
-            child_lines.join("\n") + "\n",
-        )
-        .expect("write sub-agent rollout");
+        fs::create_dir_all(root.join("sessions")).expect("create synthetic Codex home");
         Self { root }
+    }
+
+    fn write(&self, relative: &str, lines: &[String]) {
+        let path = self.root.join(relative);
+        fs::create_dir_all(path.parent().expect("file has a parent")).expect("create directory");
+        fs::write(path, lines.join("\n") + "\n").expect("write synthetic file");
     }
 
     fn paths(&self) -> DataPaths {
@@ -496,23 +477,117 @@ impl ForkedSubAgentHome {
     }
 }
 
-impl Drop for ForkedSubAgentHome {
+impl Drop for TemporaryCodexHome {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
 
+fn token_count(total: [u64; 4], last: [u64; 4]) -> String {
+    format!(
+        "{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":{},\"total_tokens\":{}}},\"last_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":{},\"total_tokens\":{}}}}}}}",
+        total[0], total[1], total[2], total[3], total[0] + total[2],
+        last[0], last[1], last[2], last[3], last[0] + last[2],
+    )
+}
+
+fn event(timestamp: &str, payload: &str) -> String {
+    format!("{{\"timestamp\":\"{timestamp}\",\"type\":\"event_msg\",\"payload\":{payload}}}")
+}
+
+fn turn_start(timestamp: &str, turn_id: &str) -> String {
+    event(
+        timestamp,
+        &format!("{{\"type\":\"task_started\",\"turn_id\":\"{turn_id}\"}}"),
+    )
+}
+
+fn turn_context(timestamp: &str, turn_id: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"{timestamp}\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"{turn_id}\",\"cwd\":\"/synthetic/fork-root\",\"model\":\"gpt-5.4\",\"effort\":\"high\"}}}}"
+    )
+}
+
+fn session_meta(timestamp: &str, fields: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"{timestamp}\",\"type\":\"session_meta\",\"payload\":{{{fields},\"cwd\":\"/synthetic/fork-root\"}}}}"
+    )
+}
+
 #[test]
 fn forked_sub_agent_counts_only_its_own_calls_in_the_root_conversation() {
-    let home = ForkedSubAgentHome::new();
+    const ROOT: &str = "40404040-4040-4040-4040-404040404040";
+    const CHILD: &str = "50505050-5050-5050-5050-505050505050";
+    let home = TemporaryCodexHome::new();
+    let first = token_count([1_000, 0, 50, 10], [1_000, 0, 50, 10]);
+    let second = token_count([2_200, 900, 120, 30], [1_200, 900, 70, 20]);
+    let after_child = token_count([3_500, 2_000, 160, 40], [1_300, 1_100, 40, 10]);
+    let child_own = token_count([2_800, 1_500, 150, 35], [600, 600, 30, 5]);
+    let root_file = format!("sessions/2026/04/03/rollout-2026-04-03T10-00-00-{ROOT}.jsonl");
+    home.write(
+        &root_file,
+        &[
+            session_meta(
+                "2026-04-03T10:00:00.000Z",
+                &format!("\"session_id\":\"{ROOT}\",\"id\":\"{ROOT}\",\"source\":\"cli\""),
+            ),
+            turn_start("2026-04-03T10:00:01.000Z", "turn-root-1"),
+            turn_context("2026-04-03T10:00:01.001Z", "turn-root-1"),
+            event(
+                "2026-04-03T10:00:02.000Z",
+                "{\"type\":\"user_message\",\"message\":\"Synthetic root request.\"}",
+            ),
+            event("2026-04-03T10:00:03.000Z", &first),
+            event("2026-04-03T10:00:04.000Z", &second),
+            event("2026-04-03T10:05:00.000Z", &after_child),
+        ],
+    );
+    // Full-history spawn: the parent's history re-stamped at spawn time without its
+    // turn_context, then the child's own turn. The child ends after the root.
+    home.write(
+        &format!("sessions/2026/04/03/rollout-2026-04-03T10-01-00-{CHILD}.jsonl"),
+        &[
+            session_meta(
+                "2026-04-03T10:01:00.000Z",
+                &format!(
+                    "\"session_id\":\"{ROOT}\",\"id\":\"{CHILD}\",\"forked_from_id\":\"{ROOT}\",\"parent_thread_id\":\"{ROOT}\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{ROOT}\",\"depth\":1}}}}}}"
+                ),
+            ),
+            session_meta(
+                "2026-04-03T10:01:00.010Z",
+                &format!("\"session_id\":\"{ROOT}\",\"id\":\"{ROOT}\",\"source\":\"cli\""),
+            ),
+            turn_start("2026-04-03T10:01:00.011Z", "turn-root-1"),
+            event("2026-04-03T10:01:00.012Z", &first),
+            event("2026-04-03T10:01:00.013Z", &second),
+            turn_start("2026-04-03T10:01:01.000Z", "turn-child-1"),
+            turn_context("2026-04-03T10:01:01.001Z", "turn-child-1"),
+            event("2026-04-03T10:01:02.000Z", &child_own),
+            event(
+                "2026-04-03T10:06:00.000Z",
+                "{\"type\":\"agent_message\",\"message\":\"Synthetic sub-agent report.\"}",
+            ),
+        ],
+    );
+    home.write(
+        "history.jsonl",
+        &[
+            format!("{{\"session_id\":\"{ROOT}\",\"text\":\"Synthetic root request.\",\"ts\":1775210402}}"),
+            format!("{{\"session_id\":\"{ROOT}\",\"text\":\"Synthetic history-only follow-up.\",\"ts\":1775210820}}"),
+        ],
+    );
     let index = indexer::load_or_build(&home.paths(), None);
 
     let root = index
         .sessions
         .iter()
-        .find(|session| session.session_id == ForkedSubAgentHome::ROOT)
-        .expect("root conversation listed");
-    let calls = index.session_calls(Agent::Codex, ForkedSubAgentHome::ROOT);
+        .find(|session| session.session_id == ROOT)
+        .expect("root conversation listed although the sub-agent ends later");
+    assert_eq!(index.sessions.len(), 1);
+    assert!(
+        index.session_files[&(Agent::Codex, ROOT.to_string())].ends_with(&format!("{ROOT}.jsonl"))
+    );
+    let calls = index.session_calls(Agent::Codex, ROOT);
     assert_eq!(calls.len(), 4, "three root calls plus one sub-agent call");
     let subagent_tokens: u64 = calls
         .iter()
@@ -535,4 +610,65 @@ fn forked_sub_agent_counts_only_its_own_calls_in_the_root_conversation() {
         root.usage.total_tokens_including_cache,
         "nothing is counted twice globally"
     );
+
+    let origin_of = |text: &str| {
+        index
+            .prompts
+            .iter()
+            .find(|prompt| prompt.text == text && prompt.session_id.as_deref() == Some(ROOT))
+            .map(|prompt| prompt.origin)
+    };
+    assert_eq!(
+        origin_of("Synthetic root request."),
+        Some(PromptOrigin::Both)
+    );
+    assert_eq!(
+        origin_of("Synthetic history-only follow-up."),
+        Some(PromptOrigin::History),
+        "the root's history prompts survive a sub-agent sharing its id"
+    );
+}
+
+#[test]
+fn sub_agents_without_session_id_roll_up_through_their_parents_to_the_root() {
+    const ROOT: &str = "60606060-6060-6060-6060-606060606060";
+    const CHILD: &str = "70707070-7070-7070-7070-707070707070";
+    const GRANDCHILD: &str = "80808080-8080-8080-8080-808080808080";
+    let home = TemporaryCodexHome::new();
+    let spawned = |parent: &str, depth: u32| {
+        format!("\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{parent}\",\"depth\":{depth}}}}}}}")
+    };
+    let rollout = |id: &str, minute: u32, source: &str, last: [u64; 4]| {
+        let start = format!("2026-04-04T10:{minute:02}:00.000Z");
+        home.write(
+            &format!("sessions/2026/04/04/rollout-2026-04-04T10-{minute:02}-00-{id}.jsonl"),
+            &[
+                session_meta(&start, &format!("\"id\":\"{id}\",{source}")),
+                turn_start(
+                    &format!("2026-04-04T10:{minute:02}:01.000Z"),
+                    &format!("turn-{id}"),
+                ),
+                turn_context(
+                    &format!("2026-04-04T10:{minute:02}:01.001Z"),
+                    &format!("turn-{id}"),
+                ),
+                event(
+                    &format!("2026-04-04T10:{minute:02}:02.000Z"),
+                    &token_count(last, last),
+                ),
+            ],
+        );
+    };
+    rollout(ROOT, 0, "\"source\":\"cli\"", [1_000, 0, 100, 10]);
+    rollout(CHILD, 1, &spawned(ROOT, 1), [500, 0, 50, 5]);
+    rollout(GRANDCHILD, 2, &spawned(CHILD, 2), [200, 0, 20, 2]);
+    let index = indexer::load_or_build(&home.paths(), None);
+
+    assert_eq!(index.sessions.len(), 1);
+    let root = &index.sessions[0];
+    assert_eq!(root.session_id, ROOT);
+    assert_eq!(root.usage.total_tokens_including_cache, 1_100 + 550 + 220);
+    let calls = index.session_calls(Agent::Codex, ROOT);
+    assert_eq!(calls.iter().filter(|(_, subagent)| *subagent).count(), 2);
+    assert!(index.session_calls(Agent::Codex, CHILD).is_empty());
 }
