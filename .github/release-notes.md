@@ -1,7 +1,7 @@
-## v0.17.0 更新内容 / What's new
+## v0.17.1 更新内容 / What's new
 
-- **Antigravity 显示估算成本**：Antigravity 与 Gemini CLI 的会话不再只统计 Token，按 Antigravity CLI 可选模型的 API 原价估算成本：Gemini 4 Neon、Carbon、Argon、Hydrogen 与 Gemini 3.8 Flash 按 Gemini API 标准价（不用限时优惠价），Claude 模型按 Claude 价格表。模型名后的推理档位（如 `-xhigh`）不影响计价。这是 API 等价估算，不代表 Google AI 订阅的实际支出；GPT-OSS 120B 等没有公开价格的模型不计入成本。
-- **Claude 5.5 定价**：Claude Opus 5.5 有了估算成本，Claude Sonnet 5.5 的缓存读改按官方价（输入价的 0.05 倍）计。
+- **Codex 子代理的用量并入根会话**：Codex 派生的子代理（包括 Ultra 推理档位主动派生的）的调用都计入发起它的根会话，在 Token 用量明细里标为子代理；旧版 Codex 写的子代理记录也能找到根会话。子代理比根会话结束得晚时，根会话不再从会话列表消失，它在 `history.jsonl` 里的提示词也不再丢失。
+- **修正 Codex 重复计数**：Codex fork 会话或派生子代理时会把已有历史复制进新文件，这些复制的调用以前会被再算一次并标成子代理。现在只计一次，有 fork 或子代理的 Codex 会话，总量与子代理占比会降到实际值。升级后首次启动会全量重建一次索引。
 
-- **Estimated cost for Antigravity**: Antigravity and Gemini CLI sessions now show an estimated cost instead of tokens only, at API list prices for the models Antigravity CLI offers: Gemini 4 Neon, Carbon, Argon, Hydrogen and Gemini 3.8 Flash at Gemini API standard prices (not introductory ones), and Claude models from the Claude price table. The reasoning effort appended to a model name (such as `-xhigh`) does not affect the price. This is an API-equivalent estimate, not actual Google AI subscription spend; GPT-OSS 120B and other models without a published price are excluded from cost.
-- **Claude 5.5 pricing**: Claude Opus 5.5 now has an estimated cost, and Claude Sonnet 5.5 cache reads use the official price (0.05x input).
+- **Codex sub-agent usage rolls into the root conversation**: calls made by Codex sub-agents, including those Ultra reasoning effort spawns on its own, count toward the root conversation that started them and are marked as sub-agent calls in the token usage details; sub-agent records written by older Codex versions are linked to their root too. A root conversation no longer disappears from the session list when a sub-agent finishes after it, and its prompts from `history.jsonl` are no longer dropped.
+- **Codex double counting fixed**: when Codex forks a conversation or spawns a sub-agent it copies the existing history into the new file, and those copied calls used to be counted again as sub-agent usage. They now count once, so Codex sessions with forks or sub-agents show lower, accurate totals and sub-agent shares. The first launch after upgrading rebuilds the index once.
