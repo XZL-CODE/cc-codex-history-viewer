@@ -16,7 +16,12 @@ const PROMPT_TRANSITION_DEDUP_WINDOW_MS: u64 = 5 * 60 * 1_000;
 
 #[derive(Clone, Debug, Default)]
 struct SessionMeta {
+    /// `session_id` (the root thread since Codex 0.142.0), else the thread's own `id`.
     id: String,
+    /// The thread's own `id`.
+    thread_id: String,
+    /// Immediate parent thread of a spawned sub-agent.
+    parent_thread_id: Option<String>,
     cwd: Option<String>,
     git_branch: Option<String>,
     cli_version: Option<String>,
@@ -132,9 +137,8 @@ impl RolloutAccumulator {
     }
 
     fn process_session_meta(&mut self, payload: &Value, top_timestamp: Option<i64>) {
-        let id = nonempty_string(payload.get("session_id"))
-            .or_else(|| nonempty_string(payload.get("id")))
-            .unwrap_or_default();
+        let thread_id = nonempty_string(payload.get("id")).unwrap_or_default();
+        let id = nonempty_string(payload.get("session_id")).unwrap_or_else(|| thread_id.clone());
         let cwd = nonempty_string(payload.get("cwd"));
         let source_value = payload.get("source");
         let is_subagent = matches!(
@@ -152,11 +156,18 @@ impl RolloutAccumulator {
             Some(Value::Object(_)) => Some("other".to_string()),
             _ => None,
         };
+        let parent_thread_id = source_value
+            .and_then(|source| source.get("subagent").or_else(|| source.get("sub_agent")))
+            .and_then(|subagent| subagent.get("thread_spawn"))
+            .and_then(|spawn| nonempty_string(spawn.get("parent_thread_id")))
+            .or_else(|| nonempty_string(payload.get("parent_thread_id")));
         let git_branch = payload
             .get("git")
             .and_then(|git| nonempty_string(git.get("branch")));
         let meta = SessionMeta {
             id: id.clone(),
+            thread_id,
+            parent_thread_id,
             cwd: cwd.clone(),
             git_branch,
             cli_version: nonempty_string(payload.get("cli_version")),
@@ -309,24 +320,7 @@ impl RolloutAccumulator {
             .clone()
             .unwrap_or_else(|| "unknown".to_string());
         self.add_model(model.clone());
-        let timestamp_identity = scalar_identity(raw_timestamp);
-        let turn_id = self.current_turn_id.as_deref().unwrap_or("");
-        let uncached = usage.uncached_input.to_string();
-        let cache_read = usage.cache_read.to_string();
-        let output = usage.output.to_string();
-        let reasoning = usage.reasoning_output.to_string();
-        let dedup_key = format!(
-            "codex:event:{:016x}",
-            stable_hash(&[
-                &timestamp_identity,
-                turn_id,
-                &model,
-                &uncached,
-                &cache_read,
-                &output,
-                &reasoning,
-            ])
-        );
+        let dedup_key = self.token_count_key(payload, raw_timestamp, &model, usage);
         if !self.seen_usage.insert(dedup_key.clone()) {
             return;
         }
@@ -356,6 +350,55 @@ impl RolloutAccumulator {
             usage,
             effort: self.current_effort.clone(),
         });
+    }
+
+    /// Identity of one model call, shared by every copy of its `token_count`.
+    ///
+    /// Codex rewrites each line's timestamp when it copies history into a fork or a sub-agent
+    /// rollout, and a copy can lack the `turn_context` that names the model. So when the turn id
+    /// and the cumulative `total_token_usage` are both present, the key is built from those plus
+    /// the call's own usage: the cumulative totals grow with every call, so within one turn they
+    /// tell distinct calls apart, and a re-sent count with unchanged totals is the same call.
+    /// Records without them keep the line timestamp and model in the key.
+    fn token_count_key(
+        &self,
+        payload: &Value,
+        raw_timestamp: Option<&Value>,
+        model: &str,
+        usage: NormalizedUsage,
+    ) -> String {
+        let uncached = usage.uncached_input.to_string();
+        let cache_read = usage.cache_read.to_string();
+        let output = usage.output.to_string();
+        let reasoning = usage.reasoning_output.to_string();
+        let cumulative = cumulative_usage_identity(payload);
+        if let (Some(turn_id), Some(cumulative)) = (self.current_turn_id.as_deref(), cumulative) {
+            return format!(
+                "codex:call:{:016x}",
+                stable_hash(&[
+                    turn_id,
+                    &cumulative,
+                    &uncached,
+                    &cache_read,
+                    &output,
+                    &reasoning,
+                ])
+            );
+        }
+        let timestamp_identity = scalar_identity(raw_timestamp);
+        let turn_id = self.current_turn_id.as_deref().unwrap_or("");
+        format!(
+            "codex:event:{:016x}",
+            stable_hash(&[
+                &timestamp_identity,
+                turn_id,
+                model,
+                &uncached,
+                &cache_read,
+                &output,
+                &reasoning,
+            ])
+        )
     }
 
     fn process_response_item(
@@ -677,6 +720,12 @@ impl RolloutAccumulator {
             }
         }
 
+        // A sub-agent's `session_id` names the root conversation. Rollouts written before that
+        // field existed carry only the thread's own id, so they name the immediate parent and the
+        // index follows the chain to the root.
+        let parent_session_id = (primary.is_subagent && primary.id == primary.thread_id)
+            .then(|| primary.parent_thread_id.clone())
+            .flatten();
         let result = ConvFileResult {
             agent: Agent::Codex,
             path: path.to_path_buf(),
@@ -687,7 +736,7 @@ impl RolloutAccumulator {
             source: primary.source.clone(),
             models: self.models,
             is_subagent: primary.is_subagent,
-            parent_session_id: None,
+            parent_session_id,
             project_hash: None,
             started_at,
             ended_at,
@@ -1039,6 +1088,33 @@ fn normalize_epoch(value: i64) -> Option<i64> {
     }
 }
 
+/// The `token_count` event's cumulative `total_token_usage`, or `None` when it is missing or
+/// all zero.
+fn cumulative_usage_identity(payload: &Value) -> Option<String> {
+    let total = payload
+        .get("info")
+        .and_then(|info| info.get("total_token_usage"))
+        .and_then(Value::as_object)?;
+    let fields = [
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens",
+    ]
+    .map(|field| value_u64(total.get(field)));
+    if fields.iter().all(|value| *value == 0) {
+        return None;
+    }
+    Some(
+        fields
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
 fn scalar_identity(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(value)) => value.clone(),
@@ -1283,6 +1359,101 @@ mod tests {
     }
 
     #[test]
+    fn forked_sub_agent_copy_with_new_timestamps_shares_parent_call_keys() {
+        const ROOT: &str = "10101010-1010-1010-1010-101010101010";
+        const CHILD: &str = "20202020-2020-2020-2020-202020202020";
+        let parent = TestFile::new(
+            &format!("rollout-2026-04-01T00-00-00-{ROOT}"),
+            &format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-04-01T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root}\",\"id\":\"{root}\",\"cwd\":\"/synthetic/root\",\"source\":\"cli\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:01.001Z\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"turn-root-1\",\"model\":\"gpt-codex\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:00:03.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":200,\"cached_input_tokens\":40,\"output_tokens\":20,\"reasoning_output_tokens\":8,\"total_tokens\":220}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n"
+                ),
+                root = ROOT
+            ),
+        );
+        // A full-history spawn: the child's own meta, then the parent's history re-stamped at
+        // spawn time without its turn_context, then the child's own turn.
+        let child = TestFile::new(
+            &format!("rollout-2026-04-01T00-01-00-{CHILD}"),
+            &format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root}\",\"id\":\"{child}\",\"forked_from_id\":\"{root}\",\"parent_thread_id\":\"{root}\",\"cwd\":\"/synthetic/root\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{root}\",\"depth\":1}}}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.010Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{root}\",\"id\":\"{root}\",\"cwd\":\"/synthetic/root\",\"source\":\"cli\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.011Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-root-1\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.012Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:00.013Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":200,\"cached_input_tokens\":40,\"output_tokens\":20,\"reasoning_output_tokens\":8,\"total_tokens\":220}},\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":4,\"total_tokens\":110}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:01.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-child-1\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:01.001Z\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"turn-child-1\",\"model\":\"gpt-codex\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-01T00:01:02.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":350,\"cached_input_tokens\":140,\"output_tokens\":25,\"reasoning_output_tokens\":9,\"total_tokens\":375}},\"last_token_usage\":{{\"input_tokens\":150,\"cached_input_tokens\":100,\"output_tokens\":5,\"reasoning_output_tokens\":1,\"total_tokens\":155}}}}}}}}\n"
+                ),
+                root = ROOT,
+                child = CHILD
+            ),
+        );
+        let parent = parse_rollout_file(&parent.0).unwrap();
+        let child = parse_rollout_file(&child.0).unwrap();
+        assert_eq!(child.session_id, ROOT);
+        assert!(child.is_subagent);
+        assert_eq!(
+            child.parent_session_id, None,
+            "session_id already names the root"
+        );
+
+        let parent_keys: Vec<&str> = parent
+            .usage_entries
+            .iter()
+            .map(|entry| entry.dedup_key.as_str())
+            .collect();
+        let child_keys: Vec<&str> = child
+            .usage_entries
+            .iter()
+            .map(|entry| entry.dedup_key.as_str())
+            .collect();
+        assert_eq!(
+            parent_keys.len(),
+            2,
+            "same usage in one turn, different totals: two calls"
+        );
+        assert_ne!(parent_keys[0], parent_keys[1]);
+        assert_eq!(child_keys.len(), 3);
+        assert_eq!(
+            child_keys[..2],
+            parent_keys[..],
+            "copied counts match the originals despite new timestamps and no model"
+        );
+        assert!(!parent_keys.contains(&child_keys[2]));
+    }
+
+    #[test]
+    fn re_sent_token_count_with_unchanged_totals_counts_once() {
+        const ID: &str = "30303030-3030-3030-3030-303030303030";
+        let count = "{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":80,\"cached_input_tokens\":30,\"output_tokens\":6,\"reasoning_output_tokens\":2,\"total_tokens\":86},\"last_token_usage\":{\"input_tokens\":80,\"cached_input_tokens\":30,\"output_tokens\":6,\"reasoning_output_tokens\":2,\"total_tokens\":86}},\"rate_limits\":null}";
+        let file = TestFile::new(
+            &format!("rollout-2026-04-02T00-00-00-{ID}"),
+            &format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-04-02T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/synthetic/resend\",\"source\":\"cli\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-02T00:00:01.000Z\",\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"turn-resend\",\"model\":\"gpt-codex\"}}}}\n",
+                    "{{\"timestamp\":\"2026-04-02T00:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{count}}}\n",
+                    "{{\"timestamp\":\"2026-04-02T00:00:09.000Z\",\"type\":\"event_msg\",\"payload\":{count}}}\n"
+                ),
+                id = ID,
+                count = count
+            ),
+        );
+        let result = parse_rollout_file(&file.0).unwrap();
+        assert_eq!(result.usage_entries.len(), 1);
+        assert_eq!(
+            result.usage_entries[0].usage.total_tokens_including_cache(),
+            86
+        );
+    }
+
+    #[test]
     fn matching_primary_meta_beats_copied_parent_and_marks_subagent() {
         const CHILD: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
         let file = TestFile::new(
@@ -1449,6 +1620,11 @@ mod tests {
         ))
         .unwrap();
         assert!(subagent.is_subagent);
+        assert_eq!(
+            subagent.parent_session_id.as_deref(),
+            Some("codex-current-0001"),
+            "a rollout without session_id names its parent thread"
+        );
         assert_eq!(subagent.usage_entries.len(), 1);
         assert_eq!(
             subagent.usage_entries[0].project,

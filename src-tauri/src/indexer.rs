@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEDUP_WINDOW_MS: i64 = 5 * 60 * 1000;
-const CACHE_VERSION: u32 = 7;
+const CACHE_VERSION: u32 = 8;
 
 pub struct AppIndex {
     pub prompts: Vec<PromptEntry>,
@@ -648,17 +648,20 @@ pub(crate) fn encode_claude_project_dir(path: &str) -> String {
         .collect()
 }
 
+/// Give Codex history prompts their session's project and drop the ones a sub-agent sent.
+/// Sub-agents can share the root conversation's id, so a root rollout decides for that id.
 fn associate_codex_history(history: &mut Vec<RawPrompt>, conv: &[ConvFileResult]) {
-    let sessions: HashMap<&str, (&str, bool)> = conv
-        .iter()
-        .filter(|result| result.agent == Agent::Codex)
-        .map(|result| {
-            (
-                result.session_id.as_str(),
-                (result.project.as_deref().unwrap_or(""), result.is_subagent),
-            )
-        })
-        .collect();
+    let mut sessions: HashMap<&str, (&str, bool)> = HashMap::new();
+    for result in conv.iter().filter(|result| result.agent == Agent::Codex) {
+        let id = result.session_id.as_str();
+        if result.is_subagent && sessions.get(id).is_some_and(|(_, subagent)| !subagent) {
+            continue;
+        }
+        sessions.insert(
+            id,
+            (result.project.as_deref().unwrap_or(""), result.is_subagent),
+        );
+    }
     history.retain_mut(|prompt| {
         if prompt.agent != Agent::Codex {
             return true;
@@ -881,6 +884,8 @@ fn make_prompt_id(agent: Agent, project: &str, timestamp: i64, text: &str) -> St
     )
 }
 
+/// One file per session. Codex sub-agents share the root conversation's id, so the root's own
+/// rollout wins over them; then a live rollout over an archived copy, then the latest-ending.
 fn session_winners<'a>(paths: &DataPaths, conv: &'a [ConvFileResult]) -> Vec<&'a ConvFileResult> {
     let mut winners: HashMap<(Agent, &str), &ConvFileResult> = HashMap::new();
     for candidate in conv {
@@ -893,12 +898,16 @@ fn session_winners<'a>(paths: &DataPaths, conv: &'a [ConvFileResult]) -> Vec<&'a
                 let is_active = |result: &ConvFileResult| {
                     result.agent != Agent::Codex || result.path.starts_with(&paths.codex.sessions)
                 };
-                let candidate_score = (
-                    is_active(candidate),
-                    candidate.ended_at,
-                    candidate.message_count,
-                );
-                let current_score = (is_active(current), current.ended_at, current.message_count);
+                let score = |result: &ConvFileResult| {
+                    (
+                        !result.is_subagent,
+                        is_active(result),
+                        result.ended_at,
+                        result.message_count,
+                    )
+                };
+                let candidate_score = score(candidate);
+                let current_score = score(current);
                 if candidate_score > current_score {
                     winners.insert(key, candidate);
                 }
@@ -1254,16 +1263,48 @@ impl UsageAggregate {
     }
 }
 
+/// Codex sub-agent rollouts that name only their immediate parent thread, keyed by their own
+/// session id. A parent can itself be such a sub-agent.
+fn codex_parent_links(conv: &[ConvFileResult]) -> HashMap<&str, &str> {
+    conv.iter()
+        .filter(|result| result.agent == Agent::Codex && result.is_subagent)
+        .filter_map(|result| {
+            let parent = result
+                .parent_session_id
+                .as_deref()
+                .filter(|parent| !parent.is_empty())?;
+            Some((result.session_id.as_str(), parent))
+        })
+        .collect()
+}
+
+/// Follow Codex parent links from `start` to the root conversation.
+fn codex_root_session(links: &HashMap<&str, &str>, start: &str) -> String {
+    let mut current = start;
+    let mut visited: HashSet<&str> = HashSet::new();
+    while let Some(parent) = links.get(current) {
+        if !visited.insert(current) {
+            break;
+        }
+        current = parent;
+    }
+    current.to_string()
+}
+
 /// The session that owns a file's usage: Claude sub-agent transcripts live under
-/// `<parent session id>/subagents/`, and Antigravity / Gemini CLI sub-agent files name their
-/// parent, so their calls roll up into the parent session.
-fn owner_session_id(result: &ConvFileResult) -> String {
+/// `<parent session id>/subagents/`, Antigravity / Gemini CLI sub-agent files name their
+/// parent, and Codex sub-agents name the root conversation (older rollouts name the immediate
+/// parent, followed up to the root), so their calls roll up into that session.
+fn owner_session_id(result: &ConvFileResult, codex_links: &HashMap<&str, &str>) -> String {
     if result.is_subagent {
         if let Some(parent) = result
             .parent_session_id
             .as_ref()
             .filter(|parent| !parent.is_empty())
         {
+            if result.agent == Agent::Codex {
+                return codex_root_session(codex_links, parent);
+            }
             return parent.clone();
         }
     }
@@ -1309,10 +1350,11 @@ fn attribute_session_usage(
             .then_with(|| left.agent.cmp(&right.agent))
             .then_with(|| left.path.cmp(&right.path))
     });
+    let codex_links = codex_parent_links(conv);
     let mut ownership = UsageOwnership::new(events.len());
     let mut aggregates: HashMap<(Agent, String), UsageAggregate> = HashMap::new();
     for result in ordered {
-        let owner = owner_session_id(result);
+        let owner = owner_session_id(result, &codex_links);
         let slot = ownership.slot(result.agent, &owner);
         for event in &result.usage_entries {
             let Some(&index) = positions.get(&(event.agent, event.dedup_key.as_str())) else {
