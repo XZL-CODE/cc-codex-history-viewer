@@ -27,6 +27,7 @@ export const en: Record<keyof typeof zh, string> = {
   agentClaudeShort: "Claude",
   agentCodex: "Codex",
   agentAntigravity: "Antigravity",
+  agentGrok: "Grok Build",
   agentAll: "All",
   agentFilterLabel: "Coding Agent data scope",
   overviewAgentSource: "Overview source",
@@ -191,11 +192,22 @@ export const en: Record<keyof typeof zh, string> = {
   costNoteCodex:
     "Estimated from reliably matched OpenAI API pricing; this is not actual ChatGPT subscription spend",
   costNoteAll:
-    "API-equivalent estimate for models with reliable pricing; Codex and Antigravity amounts are not actual subscription spend",
+    "API-equivalent estimate for models with reliable pricing; Codex, Antigravity and Grok Build amounts are not actual subscription spend",
   costNoteAntigravity:
     "Estimated from Gemini and Claude API list prices; this is not actual Google AI subscription spend. Models without known pricing, such as GPT-OSS, are excluded",
+  costNoteGrok:
+    "Estimated from the API prices on the Grok Build pricing page; this is not actual subscription spend. Grok CLI uses its recorded amounts; sessions that record no usage are estimated from the conversation",
   unknownModelNote:
     "{value} tokens from models without known pricing are excluded from cost",
+  estimatedTokensNote:
+    "{value} tokens are estimated locally (Grok Build sessions that record no usage) and may be off by several times",
+  approxPriceNote:
+    "{value} tokens are priced approximately (Auto as Composer 2.5; fast calls without a fast price at the normal price)",
+  estimatedTag: "Estimated",
+  estimatedTagTitle: "No usage was recorded; estimated locally from the conversation",
+  approxPriceTag: "Approx. price",
+  approxPriceTagTitle: "The pricing page has no exact price for this; the closest one is used",
+  includesEstimates: "incl. estimates",
   dailyCost: "Daily tokens & cost",
   byModel: "By model",
   topCostFolders: "Top 8 folders by token usage",
@@ -418,6 +430,18 @@ export const en: Record<keyof typeof zh, string> = {
   geminiDataSource: "Antigravity (incl. Gemini CLI)",
   antigravityConversationsShort: "Antigravity CLI conversations",
   geminiCliSessionsShort: "Gemini CLI sessions",
+  grokDataSource: "Grok Build (incl. Cursor and Grok CLI)",
+  grokDataDirLabel: "Grok data directory",
+  grokDataDirPlaceholder: "Leave empty to use GROK_HOME first, then ~/.grok",
+  cursorDataDirLabel: "Cursor CLI data directory",
+  cursorDataDirPlaceholder:
+    "Leave empty for default ~/.cursor (old Cursor CLI and session transcripts)",
+  cursorAppDataDirLabel: "Desktop app data directory",
+  cursorAppDataDirPlaceholder:
+    "Leave empty for Cursor under the system's application data directory",
+  grokRootShort: "Grok root",
+  cursorRootShort: "Cursor dir",
+  desktopDbShort: "Desktop sessions",
   advancedOverrides: "Advanced: per-path overrides",
   historyFileLabel: "History file (history.jsonl)",
   projectsDirLabel: "Projects directory (projects)",

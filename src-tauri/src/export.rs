@@ -283,6 +283,7 @@ fn meta_suffix(e: &PromptEntry, lang: Lang) -> String {
         Agent::Claude => "Claude Code",
         Agent::Codex => "Codex",
         Agent::Antigravity => "Antigravity",
+        Agent::Grok => "Grok Build",
     };
     let origin = match (lang, e.origin) {
         (Lang::Zh, PromptOrigin::History) => "历史",
@@ -413,6 +414,7 @@ fn agent_label(agent: Agent) -> &'static str {
         Agent::Claude => "Claude Code",
         Agent::Codex => "OpenAI Codex",
         Agent::Antigravity => "Antigravity",
+        Agent::Grok => "Grok Build",
     }
 }
 
@@ -513,6 +515,7 @@ fn push_conversation_body(
                 Agent::Claude => "🤖 Claude",
                 Agent::Codex => "🤖 Codex",
                 Agent::Antigravity => "🤖 Antigravity",
+                Agent::Grok => "🤖 Grok Build",
             }
         };
         let side = if m.is_sidechain {

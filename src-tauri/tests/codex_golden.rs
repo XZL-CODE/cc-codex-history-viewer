@@ -3,7 +3,9 @@
 use cc_history_viewer_lib::codex_parser;
 use cc_history_viewer_lib::indexer;
 use cc_history_viewer_lib::models::{Agent, AgentFilter, PromptOrigin};
-use cc_history_viewer_lib::state::{ClaudeDataPaths, CodexDataPaths, DataPaths, GeminiDataPaths};
+use cc_history_viewer_lib::state::{
+    ClaudeDataPaths, CodexDataPaths, DataPaths, GeminiDataPaths, GrokDataPaths,
+};
 use cc_history_viewer_lib::usage_detail;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,6 +35,11 @@ fn codex_only_paths() -> DataPaths {
             root: codex_root,
         },
         gemini: GeminiDataPaths::under(PathBuf::from("/synthetic/nonexistent-gemini")),
+        grok: GrokDataPaths::under(
+            PathBuf::from("/synthetic/nonexistent-grok"),
+            vec![PathBuf::from("/synthetic/nonexistent-cursor")],
+            PathBuf::from("/synthetic/nonexistent-cursor-app"),
+        ),
     }
 }
 

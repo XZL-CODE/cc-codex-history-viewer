@@ -8,7 +8,10 @@ use crate::export::{self, ExportParams, Lang};
 use crate::indexer::{self, AppIndex};
 use crate::models::*;
 use crate::state::{self, load_settings, resolve_data_paths, resolve_from_settings, AppState};
-use crate::{antigravity_parser, codex_parser, external, import, parser, persisted, usage_detail};
+use crate::{
+    antigravity_parser, codex_parser, external, grok_parser, import, parser, persisted,
+    usage_detail,
+};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -377,6 +380,7 @@ fn parse_detail_sync(
         Agent::Claude => parser::parse_conversation_detail_with_limit(file, block_limit),
         Agent::Codex => codex_parser::parse_rollout_detail_with_limit(file, block_limit),
         Agent::Antigravity => antigravity_parser::parse_detail_with_limit(file, block_limit),
+        Agent::Grok => grok_parser::parse_detail_with_limit(file, block_limit),
     }?;
     if agent == Agent::Claude {
         resolve_persisted_outputs(&mut detail, projects_dir, file, block_limit.is_none());
@@ -510,6 +514,9 @@ fn settings_view(s: &SettingsInput, config_path: &Path) -> Result<SettingsView, 
         claude_data_dir: s.claude_data_dir.clone(),
         codex_data_dir: s.codex_data_dir.clone(),
         gemini_data_dir: s.gemini_data_dir.clone(),
+        grok_data_dir: s.grok_data_dir.clone(),
+        cursor_data_dir: s.cursor_data_dir.clone(),
+        cursor_app_data_dir: s.cursor_app_data_dir.clone(),
         history_file: s.history_file.clone(),
         projects_dir: s.projects_dir.clone(),
         sessions_dir: s.sessions_dir.clone(),
@@ -545,6 +552,19 @@ fn settings_view(s: &SettingsInput, config_path: &Path) -> Result<SettingsView, 
                 root_exists: paths.gemini.root.is_dir(),
                 antigravity_conversations_exists: paths.gemini.antigravity_brain.is_dir(),
                 gemini_cli_sessions_exists: paths.gemini.gemini_tmp.is_dir(),
+            },
+            grok: {
+                let grok = &paths.grok;
+                let cursor_root = grok.cursor_roots.first().cloned().unwrap_or_default();
+                let desktop_db = grok.desktop_db();
+                ResolvedGrokPaths {
+                    grok_root: grok.grok_root.to_string_lossy().to_string(),
+                    cursor_root: cursor_root.to_string_lossy().to_string(),
+                    desktop_db: desktop_db.to_string_lossy().to_string(),
+                    grok_root_exists: grok.grok_root.is_dir(),
+                    cursor_root_exists: grok.cursor_roots.iter().any(|root| root.is_dir()),
+                    desktop_db_exists: desktop_db.is_file(),
+                }
             },
         },
     })
@@ -1059,7 +1079,8 @@ pub async fn delete_external_session(
 /// 在系统文件管理器中定位某个文件或文件夹（macOS：Finder 选中）。
 #[tauri::command]
 pub fn reveal_path(path: String) -> Result<(), String> {
-    let p = PathBuf::from(&path);
+    // 桌面应用会话的索引路径是 `state.vscdb#<会话 id>`，定位到数据库文件本身。
+    let p = grok_parser::file_on_disk(Path::new(&path));
     if !p.exists() {
         return Err("文件不存在或已被移动。".to_string());
     }

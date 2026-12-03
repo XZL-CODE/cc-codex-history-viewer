@@ -2,13 +2,14 @@
 //! owns (fork/resume copies), and split the session's attributed calls by call, by model and
 //! by sub-agent.
 
+use crate::indexer::{event_cost, event_price_is_approximate};
 use crate::models::{
     ConversationDetail, CostParts, NormalizedUsage, SessionModelUsage, SpawnCall, SpawnCard,
     SubagentUsage, UsageBreakdown, UsageCall,
 };
 use crate::parser::{SubagentInfo, UsageEntry};
 use crate::pricing;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// Known efforts from lowest to highest across Claude Code and Codex. Values outside this list
 /// sort after them, alphabetically; calls with no recorded effort sort last.
@@ -34,6 +35,33 @@ struct ModelAggregate {
     cost: f64,
     no_cache_cost: f64,
     unpriced: bool,
+    estimated: bool,
+    approx_price: bool,
+}
+
+/// A call's cost by category and without cache. A recorded cost (Grok CLI 1.x) scales the
+/// price-list split to it; when the price list does not know the model, the recorded cost has
+/// no category split and counts as its own no-cache cost.
+fn call_costs(entry: &UsageEntry) -> Option<(Option<CostParts>, f64)> {
+    let parts = pricing::estimate_cost_parts(entry.agent, &entry.model, entry.usage);
+    let no_cache = pricing::estimate_cost_without_cache(entry.agent, &entry.model, entry.usage);
+    match (entry.recorded_cost_usd, parts, no_cache) {
+        (Some(recorded), Some(parts), Some(no_cache)) if parts.total() > 0.0 => {
+            let scale = recorded / parts.total();
+            Some((
+                Some(CostParts {
+                    uncached_input: parts.uncached_input * scale,
+                    cache_read: parts.cache_read * scale,
+                    cache_creation: parts.cache_creation * scale,
+                    output: parts.output * scale,
+                }),
+                no_cache * scale,
+            ))
+        }
+        (Some(recorded), _, _) => Some((None, recorded)),
+        (None, Some(parts), Some(no_cache)) => Some((Some(parts), no_cache)),
+        _ => None,
+    }
 }
 
 /// Fill `detail.usage_breakdown`, and each message's `usage.est_cost_usd` / `attributed`, from
@@ -44,9 +72,9 @@ pub fn attach_usage_breakdown(
     calls: &[(&UsageEntry, Option<&SubagentInfo>)],
 ) {
     let agent = detail.agent;
-    let owned: HashSet<&str> = calls
+    let owned: HashMap<&str, &UsageEntry> = calls
         .iter()
-        .map(|(entry, _)| entry.dedup_key.as_str())
+        .map(|(entry, _)| (entry.dedup_key.as_str(), *entry))
         .collect();
 
     let mut unattributed_calls = 0usize;
@@ -54,10 +82,22 @@ pub fn attach_usage_breakdown(
         let Some(usage) = message.usage.as_mut() else {
             continue;
         };
-        usage.est_cost_usd = pricing::estimate_cost(agent, &usage.model, usage.usage);
-        usage.attributed = owned.contains(usage.call_key.as_str());
-        if !usage.attributed {
-            unattributed_calls += 1;
+        match owned.get(usage.call_key.as_str()) {
+            // The index may have completed the call (Grok Build estimates get the fixed prompt
+            // overhead there), so show its numbers.
+            Some(entry) => {
+                usage.usage = entry.usage;
+                usage.est_cost_usd = event_cost(entry);
+                usage.estimated = entry.estimated;
+                usage.approx_price =
+                    usage.est_cost_usd.is_some() && event_price_is_approximate(entry);
+                usage.attributed = true;
+            }
+            None => {
+                usage.est_cost_usd = pricing::estimate_cost(agent, &usage.model, usage.usage);
+                usage.attributed = false;
+                unattributed_calls += 1;
+            }
         }
     }
 
@@ -67,18 +107,23 @@ pub fn attach_usage_breakdown(
     let mut timeline = Vec::with_capacity(calls.len());
     let mut by_subagent: BTreeMap<&str, (&SubagentInfo, ModelAggregate)> = BTreeMap::new();
     for (entry, subagent) in calls {
-        let parts = pricing::estimate_cost_parts(agent, &entry.model, entry.usage);
-        let no_cache = pricing::estimate_cost_without_cache(agent, &entry.model, entry.usage);
+        let costs = call_costs(entry);
+        let cost = event_cost(entry);
+        let approx_price = cost.is_some() && event_price_is_approximate(entry);
         let aggregate = by_model
             .entry((entry.model.as_str(), entry.effort.as_deref()))
             .or_default();
         aggregate.calls += 1;
         aggregate.usage.add_assign(entry.usage);
-        match (parts, no_cache) {
-            (Some(parts), Some(no_cache)) => {
-                cost_parts.add_assign(parts);
+        aggregate.estimated |= entry.estimated;
+        aggregate.approx_price |= approx_price;
+        match (costs, cost) {
+            (Some((parts, no_cache)), Some(cost)) => {
+                if let Some(parts) = parts {
+                    cost_parts.add_assign(parts);
+                }
                 est_cost_no_cache_usd += no_cache;
-                aggregate.cost += parts.total();
+                aggregate.cost += cost;
                 aggregate.no_cache_cost += no_cache;
             }
             _ => aggregate.unpriced = true,
@@ -89,8 +134,8 @@ pub fn attach_usage_breakdown(
                 .or_insert_with(|| (info, ModelAggregate::default()));
             row.calls += 1;
             row.usage.add_assign(entry.usage);
-            match parts {
-                Some(parts) => row.cost += parts.total(),
+            match cost {
+                Some(cost) => row.cost += cost,
                 None => row.unpriced = true,
             }
         }
@@ -100,8 +145,10 @@ pub fn attach_usage_breakdown(
             model: entry.model.clone(),
             usage: entry.usage,
             effort: entry.effort.clone(),
-            est_cost_usd: parts.map(CostParts::total),
+            est_cost_usd: cost,
             subagent: subagent.is_some(),
+            estimated: entry.estimated,
+            approx_price,
         });
     }
 
@@ -120,6 +167,8 @@ pub fn attach_usage_breakdown(
             total_tokens_including_cache: aggregate.usage.total_tokens_including_cache(),
             est_cost_usd: (!aggregate.unpriced).then_some(aggregate.cost),
             est_cost_no_cache_usd: (!aggregate.unpriced).then_some(aggregate.no_cache_cost),
+            estimated: aggregate.estimated,
+            approx_price: aggregate.approx_price,
         })
         .collect();
     by_model.sort_by(|left, right| {
@@ -208,6 +257,10 @@ mod tests {
             project: "/synthetic".to_string(),
             usage,
             effort: None,
+            estimated: false,
+            overhead_missing: false,
+            cache_miss: false,
+            recorded_cost_usd: None,
         }
     }
 
@@ -219,6 +272,10 @@ mod tests {
     ) -> UsageEntry {
         UsageEntry {
             effort: effort.map(str::to_string),
+            estimated: false,
+            overhead_missing: false,
+            cache_miss: false,
+            recorded_cost_usd: None,
             ..entry(key, model, 0, usage)
         }
     }
@@ -250,6 +307,8 @@ mod tests {
             effort: None,
             est_cost_usd: None,
             attributed: true,
+            estimated: false,
+            approx_price: false,
         })
     }
 

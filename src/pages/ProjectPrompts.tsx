@@ -208,6 +208,7 @@ function SessionRowContent({
           >
             {t("tokensUnit", { value: formatTokens(tokens) })} ·{" "}
             {formatUsageCost(session.usage)}
+            {session.usage.estimatedTokens > 0 && ` · ${t("estimatedTag")}`}
           </span>
         )}
         {session.gitBranch && (

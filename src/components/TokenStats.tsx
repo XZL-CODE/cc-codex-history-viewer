@@ -20,6 +20,7 @@ import type { AgentFilter, DayUsage, UsageStats } from "@/lib/types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui";
 import { AgentBadge } from "@/components/AgentBadge";
 import { StatCard } from "@/components/StatCard";
+import { UsageQualityNotes, UsageQualityTags } from "@/components/UsageQuality";
 import { useT } from "@/i18n";
 import {
   cn,
@@ -190,6 +191,14 @@ function ModelTable({
                 >
                   {shortModel(row.model)}
                 </span>
+                {(row.estimated || row.approxPrice) && (
+                  <span className="mt-1 flex flex-wrap gap-1">
+                    <UsageQualityTags
+                      estimated={row.estimated}
+                      approxPrice={row.approxPrice}
+                    />
+                  </span>
+                )}
               </td>
               <td className="px-2 py-2 text-right text-muted">{formatNumber(row.messages)}</td>
               <td className="px-2 py-2 text-right font-medium text-foreground">
@@ -316,7 +325,11 @@ export function TokenStats({
     claude: t("costNoteClaude"),
     codex: t("costNoteCodex"),
     antigravity: t("costNoteAntigravity"),
+    grok: t("costNoteGrok"),
   }[agentFilter];
+  // 合计里有本机估算的 Token 时，在合计旁标出
+  const estimatedSuffix =
+    usage.estimatedTokens > 0 ? ` · ${t("includesEstimates")}` : "";
 
   return (
     <section className="min-w-0 space-y-3">
@@ -327,13 +340,16 @@ export function TokenStats({
           icon={<Sigma size={13} />}
           label={t("totalTokensCard")}
           value={formatTokens(total)}
-          sub={t("totalTokensSub")}
+          sub={t("totalTokensSub") + estimatedSuffix}
         />
         <StatCard
           icon={<CircleDollarSign size={13} />}
           label={costLabel}
           value={formatUsageCost(usage)}
-          sub={t("assistantMessagesSub", { count: formatNumber(usage.assistantMessages) })}
+          sub={
+            t("assistantMessagesSub", { count: formatNumber(usage.assistantMessages) }) +
+            estimatedSuffix
+          }
         />
         <StatCard
           icon={<ArrowUpFromLine size={13} />}
@@ -379,6 +395,10 @@ export function TokenStats({
             {t("unknownModelNote", { value: formatTokens(usage.unknownModelTokens) })}
           </p>
         )}
+        <UsageQualityNotes
+          estimatedTokens={usage.estimatedTokens}
+          approxPriceTokens={usage.approxPriceTokens}
+        />
       </div>
 
       <Card className="min-w-0">

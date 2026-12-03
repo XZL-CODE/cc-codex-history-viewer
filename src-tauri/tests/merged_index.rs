@@ -4,7 +4,9 @@ use cc_history_viewer_lib::codex_parser;
 use cc_history_viewer_lib::indexer;
 use cc_history_viewer_lib::models::{Agent, AgentFilter, UsageStats};
 use cc_history_viewer_lib::parser;
-use cc_history_viewer_lib::state::{ClaudeDataPaths, CodexDataPaths, DataPaths, GeminiDataPaths};
+use cc_history_viewer_lib::state::{
+    ClaudeDataPaths, CodexDataPaths, DataPaths, GeminiDataPaths, GrokDataPaths,
+};
 use cc_history_viewer_lib::usage_detail;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -97,6 +99,11 @@ impl SyntheticTree {
                 archived_sessions: codex.join("archived_sessions"),
             },
             gemini: GeminiDataPaths::under(root.join("gemini")),
+            grok: GrokDataPaths::under(
+                root.join("grok"),
+                vec![root.join("cursor")],
+                root.join("cursor-app"),
+            ),
         };
         let cache = root.join("app-data/index_cache_v5.json");
         Self {
@@ -214,6 +221,11 @@ fn one_or_both_missing_sources_produce_valid_indexes() {
             archived_sessions: missing.join("archived_sessions"),
         },
         gemini: GeminiDataPaths::under(missing.join("gemini")),
+        grok: GrokDataPaths::under(
+            missing.join("grok"),
+            vec![missing.join("cursor")],
+            missing.join("cursor-app"),
+        ),
     };
     let claude_index = indexer::load_or_build(&claude_only, None);
     assert_eq!(claude_index.stats_for(AgentFilter::Claude).total_prompts, 1);
@@ -233,6 +245,11 @@ fn one_or_both_missing_sources_produce_valid_indexes() {
             archived_sessions: missing.join("codex-archived"),
         },
         gemini: GeminiDataPaths::under(missing.join("gemini")),
+        grok: GrokDataPaths::under(
+            missing.join("grok"),
+            vec![missing.join("cursor")],
+            missing.join("cursor-app"),
+        ),
     };
     let empty = indexer::load_or_build(&no_sources, None);
     assert!(empty.prompts.is_empty());

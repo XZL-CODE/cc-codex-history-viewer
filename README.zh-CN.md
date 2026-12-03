@@ -4,7 +4,7 @@
 
 # Coding Agent History Viewer
 
-**本地、只读地浏览 Claude Code、OpenAI Codex 与 Antigravity 的 Prompt、会话和用量**
+**本地、只读地浏览 Claude Code、OpenAI Codex、Antigravity 与 Grok Build 的 Prompt、会话和用量**
 
 [English](./README.md) · 简体中文
 
@@ -12,11 +12,11 @@
 
 ---
 
-Coding Agent History Viewer 是一个 Tauri 桌面应用。它在本机扫描 Claude Code、OpenAI Codex 与 Antigravity（Antigravity CLI 及它接替的 Gemini CLI）的历史文件，按工作目录聚合 Prompt、会话、工具调用和 Token 用量。应用只在检查和下载更新时访问 GitHub，不会把历史上传到任何服务。
+Coding Agent History Viewer 是一个 Tauri 桌面应用。它在本机扫描 Claude Code、OpenAI Codex、Antigravity（Antigravity CLI 及它接替的 Gemini CLI）与 Grok Build（原 Cursor：Grok Build TUI、Grok CLI、桌面应用及旧版 Cursor CLI）的历史记录，按工作目录聚合 Prompt、会话、工具调用和 Token 用量。应用只在检查和下载更新时访问 GitHub，不会把历史上传到任何服务。
 
 ## 功能
 
-- 在概览顶部按 **Claude Code / Codex / Antigravity / 全部** 筛选，默认选择“全部”并在本机持久化选择。
+- 在概览顶部按 **Claude Code / Codex / Antigravity / Grok Build / 全部** 筛选，默认选择“全部”并在本机持久化选择。
 - 按工作目录浏览项目、Prompt 和会话；“全部”模式下相同 `cwd` 合并为一个项目。
 - 查看最近 Prompt、全局搜索、文件夹内搜索、完整会话、Markdown、工具调用和思考内容。
 - **全文搜索会话内容**：除 Prompt 外，还能按需扫描助手回复、思考摘要与工具调用参数，命中可跳转到对话中的具体消息并高亮关键词；不建索引、不落盘。
@@ -28,12 +28,12 @@ Coding Agent History Viewer 是一个 Tauri 桌面应用。它在本机扫描 Cl
 - **外部会话（临时查看他人导出的 Markdown）**：在侧栏「外部会话」导入别人用本应用导出的单会话 Markdown，用同一套对话详情阅读。同一会话的详细版与简洁版合并为一条，可在「完整 / 只看对话」之间切换。默认只在本次运行中保留，点「保留」才复制到应用数据目录；不写入 `~/.claude` 或 `~/.codex`，不计入统计与搜索。详见[外部会话](#外部会话)。
 - **对话详情补充**：`<persisted-output>` 标记的超大工具输出可在详情里按需展开完整内容，导出时内联；@ 引用或上传的文件以「附件」折叠块显示；只有 signature、正文为空的思考块不再显示。
 - **统计范围与活跃度日历**：概览支持全部 / 近 7 天 / 近 30 天 / 本月 / 自定义区间，日历热力图补齐没有记录的日期。
-- Prompt、会话和导出内容保留 Claude Code、Codex 或 Antigravity 来源标识。
+- Prompt、会话和导出内容保留 Claude Code、Codex、Antigravity 或 Grok Build 来源标识。
 - 统计每日活动、小时与星期分布、项目排行、模型、CLI 版本、Token、缓存命中率和估算成本。
 - 按文件 `mtime` 建立增量索引，并行扫描大历史库；JSONL 按行流式解析。索引在后台线程构建并实时显示进度，刷新默认只重解析变化的文件，全量重建放在设置中。
-- 搜索是独立路由，返回键可回到结果列表；记住窗口位置与尺寸；拖动侧栏右边缘可调宽度（220–520 px，会被记住，双击恢复默认），约 330 px 起四个来源筛选排成一行；主题可跟随系统。
+- 搜索是独立路由，返回键可回到结果列表；记住窗口位置与尺寸；拖动侧栏右边缘可调宽度（220–520 px，会被记住，双击恢复默认），约 430 px 起四个来源与「全部」排成一行，更窄时两列排列、「全部」独占末行；主题可跟随系统。
 - **应用内更新**：启动后和运行期间每个整点自动检查 GitHub 上的新版本（可在设置中关闭），发现后在顶栏提示；点「立即更新」下载、核对签名后安装并重新打开应用。详见[应用内更新](#应用内更新)。
-- 任一产品的数据目录不存在时，仍可正常浏览另一个产品的数据。
+- 任一产品的数据目录不存在时，仍可正常浏览其他产品的数据。
 
 ## 快捷键
 
@@ -83,7 +83,25 @@ Antigravity CLI 与 Gemini CLI 共用 `<GEMINI_ROOT>`：设置中的 `geminiData
 | Gemini CLI 会话 | `<GEMINI_ROOT>/tmp/<项目>/chats/session-*.jsonl`、更早的 `session-*.json`、子代理的 `chats/<父会话 ID>/<子会话 ID>.jsonl` | 完整会话 |
 | Gemini CLI 项目路径 | `<GEMINI_ROOT>/tmp/<项目>/.project_root`、`<GEMINI_ROOT>/projects.json` | 会话所属项目 |
 
-设置页会分别显示三种产品的配置值、最终解析路径和存在状态。保存设置后重新建立索引，无需重新编译。旧版仅含 Claude 字段的设置文件会自动按默认值补齐 Codex 配置。
+### Grok Build
+
+Grok Build 的数据分在三个根目录，各自可在设置中覆盖：
+
+- `<GROK_ROOT>`：设置中的 `grokDataDir` → 环境变量 `GROK_HOME` → `~/.grok`
+- `<CURSOR_ROOT>`：设置中的 `cursorDataDir` → `~/.cursor`（Linux 另查 `~/.config/cursor`）
+- `<APP_DATA>`：设置中的 `cursorAppDataDir` → 系统应用数据目录下的 `Cursor`（macOS `~/Library/Application Support/Cursor`，Windows `%APPDATA%\Cursor`，Linux `~/.config/Cursor`）；改名后目录名未变
+
+| 数据 | 默认路径 | 用途 |
+|---|---|---|
+| Grok Build TUI 2.x 会话 | `<GROK_ROOT>/agent-host/sessions/<会话 ID>/`：`meta.json`、`usage.json`、`session.sqlite` | 标题与工作目录、逐轮 Token、消息正文 |
+| Grok CLI 1.x 会话 | `<GROK_ROOT>/sessions/<编码后的工作目录>/<会话 ID>/`：`summary.json`、`chat_history.jsonl`、`usage.json` | 完整会话、逐轮 Token 与金额 |
+| Prompt 历史 | `<GROK_ROOT>/sessions/<编码后的工作目录>/prompt_history.jsonl` | 两个版本共用的输入历史与工作目录 |
+| 桌面应用会话 | `<APP_DATA>/User/globalStorage/state.vscdb` | 会话列表与消息 |
+| 桌面应用工作区 | `<APP_DATA>/User/workspaceStorage/*/workspace.json` 与同目录的 `state.vscdb` | 会话所在文件夹 |
+| 旧版 Cursor CLI 会话 | `<CURSOR_ROOT>/chats/<工作目录的 md5>/<会话 ID>/store.db` | 完整会话 |
+| Agent 转录 | `<CURSOR_ROOT>/projects/<slug>/agent-transcripts/`、`<GROK_ROOT>/agent-host/projects/<slug>/agent-transcripts/` | 只补数据库里没有的会话 |
+
+设置页会分别显示四种产品的配置值、最终解析路径和存在状态。保存设置后重新建立索引，无需重新编译。旧版仅含 Claude 字段的设置文件会自动按默认值补齐 Codex 配置。
 
 设置文件位于系统应用配置目录。macOS 默认是：
 
@@ -114,18 +132,31 @@ Antigravity 来源包括 Antigravity CLI（`agy`）和它接替的 Gemini CLI；
 - **子代理**：以另一个会话发来的消息开头的 Antigravity CLI 会话，以及 `kind: subagent` 的 Gemini CLI 会话，都是子代理。不单独列为会话和 Prompt，调用并入父会话。
 - **Gemini CLI**：按 Gemini CLI 自己的规则回放：首行元数据；带 `id` 的行新增消息，同 ID 替换；`$set` 更新元数据，带 `messages` 时整体替换；`$patch` 修改内容、补工具结果、删除或重排；`$rewindTo` 删掉该消息及之后的消息。更早的 `session-*.json` 是一整个 JSON。注入的 `<session_context>`、`<hook_context>` 不算 Prompt。项目路径取 `.project_root` 或 `projects.json`；目录仍以路径 SHA-256 命名的旧会话，与所有已知工作目录比对哈希。
 
+## Grok Build 格式兼容
+
+Grok Build 是 Cursor 改名后的产品家族。会话的「来源」显示 `grok-tui`（Grok Build TUI 2.x）、`grok-cli`（Grok CLI 1.x）、`grok-desktop`（桌面应用，原 Cursor）或 `cursor-cli`（未切换的旧版 Cursor CLI）；Resume 命令为 `grok --resume <ID>`（TUI 与 Grok CLI）或 `cursor-agent --resume <ID>`（Cursor CLI），桌面应用的会话不提供。设计决定见 [Agent Note：第四个来源 Grok Build](.agents/notes/proposed/2026-12-03-grok-build-source.md)。
+
+- **SQLite 只读**：TUI 2.x、桌面应用与 Cursor CLI 的正文只存在 SQLite 里。数据库以只读方式打开，被正在运行的应用锁住时改用 immutable 方式；不写入、不整库复制，只读会话正文用到的键，不读检查点、代码块 diff 等。
+- **消息 blob**：TUI 2.x、桌面应用的新会话（只存 `conversationState`）与 Cursor CLI 的消息是 JSON blob，顺序记在会话根节点（protobuf）里；只解析根节点中给出消息顺序的字段，工具结果按 `toolCallId` 与调用配对。TUI 会话的根节点解析不出消息时，按写入顺序读取会话自己的 blob。
+- **桌面应用旧会话**：消息是一条一行的 `bubbleId:<会话>:<消息>`，按 `fullConversationHeadersOnly` 或 `composerConvHeaders:*` 分块里的顺序读取，没列在顺序里的是副本，不读；更早的版本把消息内联在 `conversation` 里。没有任何消息的会话（空草稿）不列出。
+- **用户消息**：只取 `<user_query>` 里的文字，注入的规则、打开的文件等上下文块不算 Prompt；转录里的 `<timestamp>` 标签给出精确到分钟的发送时间。只存 `conversationState` 的桌面会话没有逐条消息时间，其余消息按会话起止时间排布。
+- **工作目录**：会话自己记录的优先（TUI 的 `meta.json`、Grok CLI 的 `summary.json` 或会话所在目录名、桌面应用会话的工作区字段）；没有时依次取 Prompt 历史、桌面应用会话所在窗口（`workspaceStorage`）、Cursor CLI 目录名（工作目录的 md5，与已知工作目录比对）、转录目录的 slug，最后沿用父会话。
+- **同一会话只算一次**：数据库里有的会话以数据库为准，agent-transcripts 只补数据库里没有或解析不出消息的会话。
+- **子代理**：桌面应用按父会话的 `subagentComposerIds` 或子会话的 `subagentInfo.parentComposerId` 认定子代理，Grok CLI 读子代理会话 `summary.json` 里的类型与父会话 ID。不单独列为会话和 Prompt，调用并入父会话。
+- **增量索引**：TUI、Grok CLI 与 Cursor CLI 按会话目录里各文件的修改时间与大小判断变化；桌面应用的 `lastUpdatedAt` 只在用户发消息时更新，所以按每个会话 `composerData` 记录的内容摘要判断，只重解析变化的会话，同一数据库的会话共用一个连接分批读取。
+
 ## 统一模型与筛选口径
 
 公共领域模型使用：
 
-- `agent`: `claude | codex | antigravity`
+- `agent`: `claude | codex | antigravity | grok`
 - `origin`: `history | conversation | both`
 
 `origin` 只描述 Prompt 来自输入历史、会话文件或两者，不再与产品来源混用。Prompt、项目、会话、消息、用量和缓存记录均保留 `agent`。稳定 ID、会话映射、路由、去重键和缓存键都包含 `agent`，因此两个产品即使出现相同 `session_id` 也不会冲突；跨产品的相同文本不会互相去重。
 
 “全部”筛选满足以下恒等关系：
 
-- Prompt 数、会话数和每个归一化 Token 分项等于三个产品之和。
+- Prompt 数、会话数和每个归一化 Token 分项等于四个产品之和。
 - 项目数等于各产品 `cwd` 路径的并集大小，不是项目数简单相加。
 - 相同 `cwd` 的项目在导航中合并，但其 Prompt 和会话仍保留 `agent`。
 
@@ -189,6 +220,27 @@ output = output + thoughts
 reasoningOutput = thoughts
 ```
 
+Grok Build TUI 2.x 与 Grok CLI 1.x 的 `usage.json` 按轮、按模型记录，`inputTokens` 含缓存读写，`outputTokens` 已含推理：
+
+```text
+uncachedInput = inputTokens - cachedReadTokens - cacheCreationTokens
+cacheRead = cachedReadTokens
+cacheCreation = cacheCreationTokens
+output = outputTokens
+reasoningOutput = reasoningTokens
+```
+
+逐次调用的用量不落盘，所以这两种会话的详情页柱图每根是一轮里的一个模型，用量标签挂在该轮最后的助手消息上。Grok CLI 1.x 记录的金额（`costUsdTicks`，10^10 = 1 美元）直接作为成本；子代理的用量已计入父会话的记录，不再重复计。
+
+桌面应用、Cursor CLI 与只剩转录的会话没有可用的 Token 记录（桌面应用的 `tokenCount` 含义不明，不使用），按本机记录估算。估算值在概览、会话列表、用量明细和消息用量标签上一律标「估算」，合计含估算时也注明。设计决定见 [Agent Note：Grok Build 的 Token 与成本](.agents/notes/proposed/2026-12-03-grok-build-usage.md)。
+
+- **调用**：每段以工具调用或回复结束的助手输出算一次模型调用。
+- **输入**：本轮开始时的上下文 + 本轮此前各步新增的内容。轮首上下文优先用用户消息记录的 `contextWindowStatusAtCreation.tokensUsed`；没有时用固定开销（系统提示与工具定义，取会话的 `promptTokenBreakdown`；没有则取同来源会话的中位数，再没有取全部 Grok Build 会话的中位数）加历史消息的估算。
+- **输出**：回复、可见思考与工具调用参数的估算。
+- **字符折算**：中日韩字符约 1 个 1 Token，其他字符约 4 个 1 Token；会话有 `promptTokenBreakdown` 时按其中的字符数与 Token 数校准。不引入分词器。
+- **缓存**：按前缀缓存推断。每次调用里上一次调用已有的部分记为缓存读，新增部分记为缓存写（模型有缓存写价时）或非缓存输入；与上一次调用相隔超过 5 分钟的整段按未命中。
+- **误差**：估算看不到服务端注入的内容与被隐藏的思考，单个会话可能差几倍；记录了上下文大小的会话误差较小。
+
 Codex 的 `input_tokens` 已包含 `cached_input_tokens`，所以不能再把两者作为两个完整输入量相加。fork、resume 或派生会话（含子代理）可能复制历史 Token 事件，复制时 Codex 会重写每行的时间戳；索引使用不依赖文件路径、新会话 ID 和行时间戳的稳定事件指纹跨文件去重（turn id + 累计用量 + 本次用量，旧记录缺这些字段时退回行时间戳）。
 
 缓存命中率为：
@@ -215,17 +267,19 @@ cacheRead / (uncachedInput + cacheRead)
 
 Claude 缓存写按 5 分钟档（输入价 ×1.25）与 1 小时档（输入价 ×2）分别计价；旧记录没有分档字段时全部按 5 分钟档。
 
+Grok Build 有记录金额的调用（Grok CLI 1.x）用记录金额；其余按 Grok Build 官方「Models & pricing」页的每百万 Token 价格（输入 / 缓存写 / 缓存读 / 输出，2026-12-03 读取，页面没有日期）估算，覆盖页上的内含模型（Composer、Grok）与当前、旧的第三方模型，模型名先去掉推理档位、thinking 与日期后缀，Fast 调用按页上的 (Fast) 行。页上没有缓存写价的模型，缓存写按输入价计。不计 Teams 的 Token Rate、数据驻留加价与 Max Mode 加价。金额是 API 等价估算，不代表订阅的实际扣费。以下情况按近似价计并标「价格近似」：Auto（`default`）看不出实际模型时按 Composer 2.5 计；Fast 调用遇到页上没有 (Fast) 行的模型时按普通行计。页上没有的模型（旧版 Composer、GPT-5 系列、Qwen3 Max 等）与其他来源的未知模型一样显示“—”。
+
 ## 增量缓存
 
-索引缓存 schema 为 **v9**（v9 为每条调用记下它来自哪个子代理文件，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Claude 与 Codex 扫描均可并行进行。
+索引缓存 schema 为 **v10**（v10 加入 Grok Build 来源与估算、记录金额等用量标记，升级后首次启动会全量重建一次索引）。每条 history/会话文件缓存记录包含 `agent`，缓存键包含产品和文件身份；文件 `mtime` 与长度指纹未变化时复用解析结果，仅重新解析新增或变化的文件。删除文件、路径设置变化或 cache schema 版本变化会使对应缓存失效。Grok Build 的会话目录与桌面应用会话另有指纹，见 [Grok Build 格式兼容](#grok-build-格式兼容)。各产品的扫描均可并行进行。
 
-缓存写在本应用的系统数据目录，不写入 `~/.claude` 或 `~/.codex`。缓存是本地派生数据，可能含解析后的 Prompt、消息摘要和用量；它与原始历史一样应按敏感数据保护。
+缓存写在本应用的系统数据目录，不写入 `~/.claude`、`~/.codex` 或 Grok Build 的任何目录。缓存是本地派生数据，可能含解析后的 Prompt、消息摘要和用量；它与原始历史一样应按敏感数据保护。
 
 索引在后台线程构建，构建期间界面显示扫描与解析进度，其他查询等待同一次构建完成。顶栏刷新按钮与 ⌘/Ctrl+R 只重解析指纹变化的文件；设置中的“全量重建”忽略缓存重新解析全部文件。重建期间旧索引继续可用。
 
 ## 全文搜索
 
-搜索页的“会话内容”模式不建立任何索引：每次搜索并行流式扫描当前筛选范围内的会话文件，先用大小写不敏感的字节子串预筛原始行，只解析命中的行。覆盖用户消息、助手回复、思考摘要与工具调用参数；工具结果正文（文件内容、命令输出）不参与匹配，developer/system 与 `AGENTS.md` 等注入内容也不会命中。多个关键词需同时出现在同一条消息中。每个会话最多返回 20 条、总计最多 300 条，超出时提示缩小范围。
+搜索页的“会话内容”模式不建立任何索引：每次搜索并行流式扫描当前筛选范围内的会话文件，先用大小写不敏感的字节子串预筛原始行，只解析命中的行。覆盖用户消息、助手回复、思考摘要与工具调用参数；工具结果正文（文件内容、命令输出）不参与匹配，developer/system 与 `AGENTS.md` 等注入内容也不会命中。Grok Build 会话的正文在数据库里，按详情页显示的消息逐条匹配，同样覆盖用户消息、回复、思考与工具调用参数。多个关键词需同时出现在同一条消息中。每个会话最多返回 20 条、总计最多 300 条，超出时提示缩小范围。
 
 ## 导入 Claude Code 会话
 
@@ -247,7 +301,7 @@ projects/<项目目录名>/<会话ID>/          ← 同名旁挂目录：tool-re
 
 别人用本应用导出的单会话 Markdown（对话详情页的「导出 Markdown」）可以在侧栏「外部会话」里点「导入 Markdown」临时阅读，可一次多选。它们不会成为本机会话。设计决定见 [Agent Note：外部会话](.agents/notes/implemented/2026-10-10-external-markdown-sessions.md)。
 
-- **支持的文件**：单会话导出（标题为「# 对话导出」或「# Conversation Export」），中英文标签都识别，Claude Code、Codex 与 Antigravity 都支持。多文件批量导出里每个会话的文件与单会话导出格式相同，也可以导入；合并成一份的批量导出、index.md、Prompt 导出和搜索结果导出会被拒绝并说明原因。
+- **支持的文件**：单会话导出（标题为「# 对话导出」或「# Conversation Export」），中英文标签都识别，Claude Code、Codex、Antigravity 与 Grok Build 都支持。多文件批量导出里每个会话的文件与单会话导出格式相同，也可以导入；合并成一份的批量导出、index.md、Prompt 导出和搜索结果导出会被拒绝并说明原因。
 - **详细版与简洁版**：按产品 + 会话 ID 合并为一条。含思考、工具调用、工具结果或附件的文件算详细版，其余算简洁版；同一版本再次导入时替换旧的。「完整」显示详细版；「只看对话」显示简洁版，没有简洁版时由详细版去掉思考、工具调用、工具结果与附件得到，规则与导出时不勾选「包含工具调用与思考过程」相同。只导入了简洁版时只能看对话。
 - **还原程度**：消息按文件里的分钟级时间原样显示；同一条消息里的多个文本块合并为一段；工具调用参数按 JSON 还原，按语义展示；工具结果标出所属工具（旧版导出按调用顺序推断）；工具结果与附件保留导出时的全文，不套用本机会话的展示截断。导出里没有逐次调用的用量，所以不显示 Token 用量明细面板，只显示文件头里的 Token 总量与估算成本。
 - **临时与保留**：导入的会话默认只在内存里，关闭应用即消失。点「保留」把原始 Markdown 复制到应用数据目录的 `external_sessions/<产品>-<会话ID>/`，下次启动自动载入；已保留的会话再导入新版本时同步写入。「删除」移除该条目，已保留的会同时删除这个目录。
@@ -273,6 +327,7 @@ Claude Code 会把超大的工具输出写到 `projects/<目录名>/<会话ID>/t
 - 不读取 Codex `auth.json`。
 - 不把 Codex 私有 SQLite 表作为主要数据源。
 - 不读取 Antigravity 的凭据、SQLite 与 protobuf 文件，不写入 `~/.gemini`。
+- Grok Build 的 SQLite（`session.sqlite`、`state.vscdb`、`store.db`）只以只读方式打开，只读会话正文用到的键；不读登录凭据，不访问 Grok Build 的账户接口，不写入 `~/.grok`、`~/.cursor` 或桌面应用数据目录。
 - 不上传、不遥测历史内容。联网只用于检查和下载更新：只请求本仓库 GitHub Release 上的版本清单和更新包，请求里不带任何历史内容；自动检查可在设置中关闭。
 - 不修改或删除 `~/.codex` 及自定义 Codex 目录中的任何内容；对 `~/.claude` 唯一的写入是用户主动确认的会话导入，且只写 `projects/<目录名>/` 之下的会话文件，只覆盖同名文件，绝不删除。
 - 应用只写自身设置、索引缓存、窗口位置状态、用户主动导出的 Markdown 文件、用户主动导入的会话文件、用户选择保留的外部会话 Markdown（应用数据目录内），以及用户确认安装更新时替换应用自身；全文搜索按需读取会话文件，不写任何索引。
@@ -298,7 +353,7 @@ pnpm exec tsc --noEmit
 pnpm build
 ```
 
-`cargo test` 包含完全合成的 Claude 与 Codex fixture/golden 数据，不应加入任何真实 Prompt、私人绝对路径、凭据或真实缓存。真实数据验收只做只读冒烟检查，不在日志或报告中输出内容。
+`cargo test` 包含完全合成的 Claude、Codex、Antigravity 与 Grok Build fixture/golden 数据（Grok Build 的数据库在测试里临时生成），不应加入任何真实 Prompt、私人绝对路径、凭据或真实缓存。真实数据验收只做只读冒烟检查，不在日志或报告中输出内容。
 
 ## 许可证
 

@@ -9,6 +9,9 @@ pub enum Agent {
     Codex,
     /// Antigravity CLI and its predecessor Gemini CLI, both stored under `~/.gemini`.
     Antigravity,
+    /// Grok Build (formerly Cursor): the TUI and Grok CLI under `~/.grok`, the desktop app's
+    /// `state.vscdb`, the old Cursor CLI and the transcripts under `~/.cursor`.
+    Grok,
 }
 
 impl Agent {
@@ -17,6 +20,7 @@ impl Agent {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
         }
     }
 }
@@ -27,6 +31,7 @@ pub enum AgentFilter {
     Claude,
     Codex,
     Antigravity,
+    Grok,
     #[default]
     All,
 }
@@ -39,6 +44,7 @@ impl AgentFilter {
                 (Self::Claude, Agent::Claude)
                     | (Self::Codex, Agent::Codex)
                     | (Self::Antigravity, Agent::Antigravity)
+                    | (Self::Grok, Agent::Grok)
             )
     }
 }
@@ -145,6 +151,12 @@ pub struct SessionUsage {
     pub est_cost_usd: f64,
     pub unknown_model_tokens: u64,
     pub assistant_messages: usize,
+    /// Tokens of calls whose usage was estimated from the transcript rather than recorded.
+    #[serde(default)]
+    pub estimated_tokens: u64,
+    /// Tokens priced at an approximate rate (a model the price list does not name).
+    #[serde(default)]
+    pub approx_price_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,7 +172,8 @@ pub struct SessionSummary {
     pub git_branch: Option<String>,
     pub cli_version: Option<String>,
     /// Codex session_meta.source (or `cli` for Claude data); for Antigravity, which CLI wrote
-    /// the session (`antigravity-cli` or `gemini-cli`).
+    /// the session (`antigravity-cli` or `gemini-cli`); for Grok Build, which program and store
+    /// (`grok-tui`, `grok-cli`, `grok-desktop` or `cursor-cli`).
     pub source: Option<String>,
     pub models: Vec<String>,
     #[serde(default)]
@@ -632,6 +645,13 @@ pub struct SettingsInput {
     pub codex_data_dir: String,
     /// Root shared by Antigravity CLI and Gemini CLI; empty means `~/.gemini`.
     pub gemini_data_dir: String,
+    /// Grok Build TUI and Grok CLI; empty means `GROK_HOME`, then `~/.grok`.
+    pub grok_data_dir: String,
+    /// Old Cursor CLI chats and the agent transcripts; empty means `~/.cursor`.
+    pub cursor_data_dir: String,
+    /// The desktop app's data directory (still named `Cursor`); empty means the system's
+    /// application data directory.
+    pub cursor_app_data_dir: String,
     /// Legacy-compatible optional Claude path overrides.
     pub history_file: String,
     pub projects_dir: String,
@@ -648,6 +668,12 @@ pub struct SettingsView {
     pub codex_data_dir: String,
     #[serde(default)]
     pub gemini_data_dir: String,
+    #[serde(default)]
+    pub grok_data_dir: String,
+    #[serde(default)]
+    pub cursor_data_dir: String,
+    #[serde(default)]
+    pub cursor_app_data_dir: String,
     pub history_file: String,
     pub projects_dir: String,
     pub sessions_dir: String,
@@ -663,6 +689,7 @@ pub struct ResolvedPaths {
     pub claude: ResolvedClaudePaths,
     pub codex: ResolvedCodexPaths,
     pub gemini: ResolvedGeminiPaths,
+    pub grok: ResolvedGrokPaths,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -701,6 +728,21 @@ pub struct ResolvedGeminiPaths {
     pub root_exists: bool,
     pub antigravity_conversations_exists: bool,
     pub gemini_cli_sessions_exists: bool,
+}
+
+/// Where the Grok Build source reads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedGrokPaths {
+    /// `~/.grok`: TUI 2.x sessions under `agent-host/sessions`, Grok CLI 1.x under `sessions`.
+    pub grok_root: String,
+    /// `~/.cursor`: old Cursor CLI chats and agent transcripts.
+    pub cursor_root: String,
+    /// The desktop app's `User/globalStorage/state.vscdb`.
+    pub desktop_db: String,
+    pub grok_root_exists: bool,
+    pub cursor_root_exists: bool,
+    pub desktop_db_exists: bool,
 }
 
 // ----------------------------- Token usage -----------------------------
@@ -804,6 +846,12 @@ pub struct MessageUsage {
     /// False when the index attributes this call to another session: a fork/resume copied it
     /// here, and it is counted in the session that made it.
     pub attributed: bool,
+    /// Usage estimated from the transcript, not recorded by the agent.
+    #[serde(default)]
+    pub estimated: bool,
+    /// Priced at an approximate rate: the price list does not name the model.
+    #[serde(default)]
+    pub approx_price: bool,
 }
 
 /// One API call the index attributes to the session, for the detail view's timeline. Claude
@@ -820,6 +868,10 @@ pub struct UsageCall {
     pub effort: Option<String>,
     pub est_cost_usd: Option<f64>,
     pub subagent: bool,
+    #[serde(default)]
+    pub estimated: bool,
+    #[serde(default)]
+    pub approx_price: bool,
 }
 
 /// The tool card in the transcript that started a sub-agent.
@@ -862,6 +914,11 @@ pub struct SessionModelUsage {
     pub est_cost_usd: Option<f64>,
     /// What the same calls would cost with every input token billed at the uncached rate.
     pub est_cost_no_cache_usd: Option<f64>,
+    /// Any of these calls has estimated usage.
+    #[serde(default)]
+    pub estimated: bool,
+    #[serde(default)]
+    pub approx_price: bool,
 }
 
 /// Detail-view split of the usage the index attributes to one session. Token sums over `calls`
@@ -898,6 +955,12 @@ pub struct UsageStats {
     pub est_cost_usd: f64,
     pub unknown_model_tokens: u64,
     pub assistant_messages: usize,
+    /// See [`SessionUsage::estimated_tokens`].
+    #[serde(default)]
+    pub estimated_tokens: u64,
+    /// See [`SessionUsage::approx_price_tokens`].
+    #[serde(default)]
+    pub approx_price_tokens: u64,
     pub by_model: Vec<ModelUsage>,
     pub by_day: Vec<DayUsage>,
     pub by_project: Vec<ProjectUsage>,
@@ -918,6 +981,11 @@ pub struct ModelUsage {
     pub messages: usize,
     pub est_cost_usd: Option<f64>,
     pub unknown_model_tokens: u64,
+    /// Any of these calls has estimated usage.
+    #[serde(default)]
+    pub estimated: bool,
+    #[serde(default)]
+    pub approx_price: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1004,6 +1072,8 @@ mod tests {
             effort: Some("xhigh".to_string()),
             est_cost_usd: None,
             attributed: true,
+            estimated: false,
+            approx_price: false,
         };
         let json = serde_json::to_value(&usage).unwrap();
         assert_eq!(json["callKey"], "claude:id:msg_1");

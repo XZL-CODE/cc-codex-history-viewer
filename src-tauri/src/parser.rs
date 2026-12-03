@@ -52,6 +52,18 @@ pub struct UsageEntry {
     /// `None` when the record predates the field.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Estimated from the conversation (Grok Build sessions that record no usage).
+    #[serde(default)]
+    pub estimated: bool,
+    /// An estimate whose prompt still lacks the fixed overhead; the index adds it.
+    #[serde(default)]
+    pub overhead_missing: bool,
+    /// An estimate whose prompt was not read from cache.
+    #[serde(default)]
+    pub cache_miss: bool,
+    /// Cost the agent recorded for the call (Grok CLI 1.x), used instead of a price estimate.
+    #[serde(default)]
+    pub recorded_cost_usd: Option<f64>,
 }
 
 /// Who a sub-agent file is, as its records say, and the keys that tie it to the tool call that
@@ -102,6 +114,14 @@ pub struct ConvFileResult {
     /// unknown so the index can match it against known working directories.
     #[serde(default)]
     pub project_hash: Option<String>,
+    /// Grok Build desktop sessions: the sub-agent sessions this one started, so the index can
+    /// link sub-agents that do not name their parent.
+    #[serde(default)]
+    pub child_session_ids: Vec<String>,
+    /// Grok Build estimated sessions: the fixed prompt overhead (system prompt, tool
+    /// definitions) the session recorded, a sample for sessions that recorded none.
+    #[serde(default)]
+    pub overhead_sample: Option<u64>,
     pub started_at: i64,
     pub ended_at: i64,
     pub message_count: usize,
@@ -523,6 +543,8 @@ pub fn parse_conversation_file(path: &Path) -> Option<ConvFileResult> {
         parent_session_id: None,
         subagent_info: file_is_subagent.then(|| claude_subagent_info(path)),
         project_hash: None,
+        child_session_ids: Vec::new(),
+        overhead_sample: None,
         started_at,
         ended_at,
         message_count,
@@ -626,6 +648,10 @@ fn extract_usage_entry(
         project: project.to_string(),
         usage: call.usage,
         effort: call.effort,
+        estimated: false,
+        overhead_missing: false,
+        cache_miss: false,
+        recorded_cost_usd: None,
     })
 }
 
@@ -774,6 +800,8 @@ pub fn parse_conversation_detail_with_limit(
                         effort: call.effort,
                         est_cost_usd: None,
                         attributed: true,
+                        estimated: false,
+                        approx_price: false,
                     });
                 }
             }

@@ -441,6 +441,10 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
                         project: String::new(),
                         usage,
                         effort: None,
+                        estimated: false,
+                        overhead_missing: false,
+                        cache_miss: false,
+                        recorded_cost_usd: None,
                     });
                     MessageUsage {
                         call_key: dedup_key,
@@ -449,6 +453,8 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
                         effort: None,
                         est_cost_usd: None,
                         attributed: true,
+                        estimated: false,
+                        approx_price: false,
                     }
                 });
                 if let Some(model) = &step.model {
@@ -543,6 +549,8 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
         parent_session_id,
         subagent_info,
         project_hash: None,
+        child_session_ids: Vec::new(),
+        overhead_sample: None,
         started_at,
         ended_at,
         message_count,

@@ -362,6 +362,8 @@ impl RolloutAccumulator {
                     effort: self.current_effort.clone(),
                     est_cost_usd: None,
                     attributed: true,
+                    estimated: false,
+                    approx_price: false,
                 },
             ));
         }
@@ -377,6 +379,10 @@ impl RolloutAccumulator {
                 .unwrap_or_default(),
             usage,
             effort: self.current_effort.clone(),
+            estimated: false,
+            overhead_missing: false,
+            cache_miss: false,
+            recorded_cost_usd: None,
         });
     }
 
@@ -800,6 +806,8 @@ impl RolloutAccumulator {
             parent_session_id,
             subagent_info,
             project_hash: None,
+            child_session_ids: Vec::new(),
+            overhead_sample: None,
             started_at,
             ended_at,
             message_count,

@@ -3,7 +3,9 @@
 //! Rates are USD per million tokens at each model's standard list price (introductory or
 //! promotional prices are not used). Claude and Codex rates were last checked against the
 //! Anthropic and OpenAI API pricing pages on 2026-12-01, and the Gemini rates against the Gemini
-//! API pricing page on 2026-11-26. Unknown or ambiguous model IDs intentionally return `None`.
+//! API pricing page on 2026-11-26. Grok Build rates are the Grok Build model price page as of
+//! 2026-12-03 (its API-pool prices; Auto priced as Composer 2.5 and marked approximate).
+//! Unknown or ambiguous model IDs intentionally return `None`.
 
 use crate::models::{Agent, CostParts, NormalizedUsage};
 use chrono::NaiveDate;
@@ -126,6 +128,79 @@ const GEMINI_RATES: &[Rate] = &[
     gemini("gemini-3.8-flash", 1.5, 0.15, 7.5),
 ];
 
+/// Grok Build's own per-million-token prices, from the "Models & pricing" page of the Grok
+/// Build docs (<https://docs.grok.com/build/agents-window/models-and-pricing>, read
+/// 2026-12-03; the page carries no date). Each row is (model, fast, input, cache write, cache
+/// read, output); the page's `(Fast)` rows are `fast = true`. A cache write of `None` means the
+/// page lists none, and such writes are billed as input. Teams' Grok Build Token Rate, the
+/// data-residency uplift and legacy Max Mode are not included.
+const GROK_BUILD_RATES: &[(&str, bool, f64, Option<f64>, f64, f64)] = &[
+    // Included models.
+    ("composer-2.5", false, 0.5, None, 0.2, 2.5),
+    ("composer-2.5", true, 3.0, None, 0.5, 15.0),
+    ("grok-4.5", false, 2.0, None, 0.5, 6.0),
+    ("grok-4.5", true, 4.0, None, 1.0, 18.0),
+    ("grok-4.6", false, 2.0, None, 0.5, 6.0),
+    ("grok-4.6", true, 4.0, None, 1.0, 12.0),
+    ("grok-4.7", false, 2.0, None, 0.5, 6.0),
+    ("grok-4.7", true, 4.0, None, 1.0, 12.0),
+    ("grok-4.7-500k", false, 4.0, None, 1.0, 12.0),
+    ("grok-4.7-500k", true, 6.0, None, 1.5, 18.0),
+    // Third-party models, current list.
+    ("claude-fable-5-2", false, 8.0, Some(10.0), 0.2, 40.0),
+    ("claude-haiku-5-5", false, 0.1, Some(0.125), 0.01, 0.5),
+    ("claude-opus-5-5", false, 4.0, Some(5.0), 0.2, 20.0),
+    ("claude-sonnet-5-5", false, 2.0, Some(2.5), 0.1, 10.0),
+    ("gemini-3.1-pro", false, 2.0, None, 0.2, 12.0),
+    ("gemini-3.8-flash", false, 0.75, None, 0.075, 3.75),
+    ("gemini-4-argon", false, 4.0, None, 0.2, 20.0),
+    ("gemini-4-carbon", false, 4.0, None, 0.2, 20.0),
+    ("gemini-4-hydrogen", false, 1.5, None, 0.075, 7.5),
+    ("gemini-4-neon", false, 3.0, None, 0.15, 15.0),
+    ("gpt-6-astra", false, 10.0, Some(12.5), 1.0, 50.0),
+    ("gpt-6-luna", false, 0.1, Some(0.125), 0.01, 0.5),
+    ("gpt-6-sol", false, 2.0, Some(2.5), 0.2, 10.0),
+    ("gpt-6.1-sol", false, 2.0, Some(2.5), 0.1, 10.0),
+    ("gpt-6.1-terra", false, 1.0, Some(1.25), 0.05, 5.0),
+    ("gpt-6.2-astra", false, 8.0, Some(10.0), 0.4, 40.0),
+    ("gpt-6.2-sol", false, 2.0, Some(2.5), 0.1, 10.0),
+    ("muse-wonder", false, 4.0, None, 0.2, 20.0),
+    // Older third-party models.
+    ("claude-sonnet-4", false, 3.0, Some(3.75), 0.3, 15.0),
+    ("claude-sonnet-4-1m", false, 6.0, Some(7.5), 0.6, 22.5),
+    ("claude-haiku-4-5", false, 1.0, Some(1.25), 0.1, 5.0),
+    ("claude-opus-4-5", false, 5.0, Some(6.25), 0.5, 25.0),
+    ("claude-sonnet-4-5", false, 3.0, Some(3.75), 0.3, 15.0),
+    ("claude-opus-4-6", false, 5.0, Some(6.25), 0.5, 25.0),
+    ("claude-sonnet-4-6", false, 3.0, Some(3.75), 0.3, 15.0),
+    ("claude-opus-4-7", false, 5.0, Some(6.25), 0.5, 25.0),
+    ("claude-opus-4-7", true, 30.0, Some(37.5), 3.0, 150.0),
+    ("claude-fable-5", false, 10.0, Some(12.5), 1.0, 50.0),
+    ("claude-fable-5-1", false, 10.0, Some(12.5), 0.25, 50.0),
+    ("claude-opus-4-8", false, 5.0, Some(6.25), 0.5, 25.0),
+    ("claude-opus-5", false, 5.0, Some(6.25), 0.5, 25.0),
+    ("claude-sonnet-5", false, 2.0, Some(2.5), 0.2, 10.0),
+    ("deepseek-v4.1-flash", false, 0.3, None, 0.006, 1.2),
+    ("gemini-2.5-flash", false, 0.3, None, 0.03, 2.5),
+    ("gemini-3-flash", false, 0.5, None, 0.05, 3.0),
+    ("gemini-3-pro", false, 2.0, None, 0.2, 12.0),
+    ("gemini-3-pro-image-preview", false, 2.0, None, 0.2, 12.0),
+    ("gemini-3.5-flash", false, 1.5, None, 0.15, 9.0),
+    ("gemini-3.5-flash-lite", false, 0.3, None, 0.03, 2.5),
+    ("gemini-3.6-flash", false, 1.5, None, 0.15, 7.5),
+    ("gemini-3.7-flash", false, 0.75, None, 0.075, 3.75),
+    ("glm-5.2", false, 1.4, None, 0.26, 4.4),
+    ("glm-5.3", false, 1.4, None, 0.26, 4.4),
+    ("glm-5.3-flash", false, 0.15, None, 0.029, 0.5),
+    ("kimi-k2.7-code", false, 0.95, None, 0.19, 4.0),
+    ("kimi-k3", false, 3.0, None, 0.3, 15.0),
+    ("muse-spark-1.3", false, 1.25, None, 0.15, 4.25),
+];
+
+/// Grok Build's Auto (`default`) bills individual plans as an included-model request; when the
+/// record does not say which model served it, Composer 2.5 stands in for it.
+const GROK_BUILD_AUTO: &str = "composer-2.5";
+
 /// Antigravity CLI appends the reasoning effort to the model name (`gemini-4-neon-xhigh`,
 /// `claude-opus-5-5-high`); the API model ID is the name without it.
 const EFFORT_SUFFIXES: &[&str] = &["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"];
@@ -204,6 +279,9 @@ fn lookup(agent: Agent, model: &str) -> Option<Rate> {
     if agent == Agent::Antigravity {
         return lookup_antigravity(model);
     }
+    if agent == Agent::Grok {
+        return lookup_grok(model).map(|(rate, _)| rate);
+    }
     let rates = match agent {
         Agent::Claude => CLAUDE_RATES,
         _ => CODEX_RATES,
@@ -232,6 +310,129 @@ fn lookup_antigravity(model: &str) -> Option<Rate> {
         .iter()
         .copied()
         .find(|rate| rate.model == model)
+}
+
+// ----------------------------- Grok Build -----------------------------
+
+/// A model name as Grok Build records it, reduced to the price list's form: lowercase, the
+/// `[context=…,fast=…]` parameters and the effort / thinking / `fast` tokens removed, and
+/// Claude's `claude-4.6-opus` order turned into `claude-opus-4-6`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GrokModel {
+    name: String,
+    fast: bool,
+}
+
+const GROK_EFFORT_TOKENS: &[&str] = &[
+    "thinking", "none", "minimal", "low", "medium", "high", "xhigh", "max", "extra", "default",
+];
+
+fn grok_model(raw: &str) -> GrokModel {
+    let lower = raw.trim().to_ascii_lowercase();
+    let (base, params) = match lower.split_once('[') {
+        Some((base, rest)) => (base.to_string(), rest.trim_end_matches(']').to_string()),
+        None => (lower.clone(), String::new()),
+    };
+    let mut fast = false;
+    let mut long_context = false;
+    for param in params.split(',') {
+        let (key, value) = param.split_once('=').unwrap_or((param, ""));
+        match key.trim() {
+            "fast" => fast |= value.trim() == "true",
+            "context" => {
+                let value = value.trim().trim_end_matches('k');
+                long_context |= value.parse::<u64>().is_ok_and(|size| size >= 500);
+            }
+            _ => {}
+        }
+    }
+    let mut tokens: Vec<&str> = Vec::new();
+    for token in base.split('-').filter(|token| !token.is_empty()) {
+        if token == "fast" {
+            fast = true;
+        } else if GROK_EFFORT_TOKENS.contains(&token)
+            || (token.len() == 8 && token.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            // Effort levels and date snapshots do not change the list price.
+        } else {
+            tokens.push(token);
+        }
+    }
+    // `default` alone is Auto; keep it recognisable.
+    if tokens.is_empty() && base.split('-').any(|token| token == "default") {
+        tokens.push("default");
+    }
+    // claude-4.6-opus → claude-opus-4-6; claude-4-sonnet-1m → claude-sonnet-4-1m.
+    if tokens.len() >= 3
+        && tokens[0] == "claude"
+        && tokens[1].starts_with(|c: char| c.is_ascii_digit())
+        && ["opus", "sonnet", "haiku", "fable"].contains(&tokens[2])
+    {
+        let version = tokens[1].replace('.', "-");
+        let mut name = format!("claude-{}-{version}", tokens[2]);
+        for rest in &tokens[3..] {
+            name.push('-');
+            name.push_str(rest);
+        }
+        return GrokModel { name, fast };
+    }
+    let mut name = tokens.join("-");
+    if name.starts_with("claude-") {
+        name = name.replace('.', "-");
+    }
+    if long_context && name == "grok-4.7" {
+        name.push_str("-500k");
+    }
+    GrokModel { name, fast }
+}
+
+fn grok_rate(row: &(&'static str, bool, f64, Option<f64>, f64, f64)) -> Rate {
+    let (model, _, input, cache_write, cached_input, output) = *row;
+    Rate {
+        model,
+        input,
+        cached_input,
+        cache_write: cache_write.unwrap_or(input),
+        cache_write_1h: cache_write.unwrap_or(input),
+        output,
+        long_context: None,
+    }
+}
+
+/// The page row for a name, preferring its `(Fast)` row when the call ran fast. A fast call on
+/// a model without a fast row uses the normal row and counts as approximate.
+fn grok_page_rate(name: &str, fast: bool) -> Option<(Rate, bool)> {
+    let rows = || GROK_BUILD_RATES.iter().filter(move |row| row.0 == name);
+    if fast {
+        if let Some(row) = rows().find(|row| row.1) {
+            return Some((grok_rate(row), false));
+        }
+        return rows().find(|row| !row.1).map(|row| (grok_rate(row), true));
+    }
+    rows().find(|row| !row.1).map(|row| (grok_rate(row), false))
+}
+
+/// Grok Build price for a recorded model name, and whether it is approximate. The page's own
+/// rows are exact; Auto is priced as Composer 2.5, approximately. Models the page does not list
+/// stay unpriced.
+fn lookup_grok(model: &str) -> Option<(Rate, bool)> {
+    let GrokModel { name, fast } = grok_model(model);
+    if name == "default" || name == "auto" {
+        return grok_page_rate(GROK_BUILD_AUTO, fast).map(|(rate, _)| (rate, true));
+    }
+    grok_page_rate(&name, fast)
+}
+
+/// Whether `model` of `agent` is priced at an approximate rate: Grok Build models the price
+/// list does not name. Every other agent's prices are exact or absent.
+pub fn is_approximate_price(agent: Agent, model: &str) -> bool {
+    agent == Agent::Grok && lookup_grok(model).is_some_and(|(_, approximate)| approximate)
+}
+
+/// Whether the model bills cache writes at their own rate; estimates count a call's new prompt
+/// tokens as cache writes only then, and as plain input otherwise.
+pub fn has_cache_write_rate(agent: Agent, model: &str) -> bool {
+    lookup(agent, model).is_some_and(|rate| (rate.cache_write - rate.input).abs() > f64::EPSILON)
 }
 
 /// Estimate standard API-equivalent cost. It is not a subscription charge.
@@ -291,6 +492,78 @@ fn multipliers(rate: Rate, usage: NormalizedUsage) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grok_build_names_reduce_to_the_price_list() {
+        let reduce = |raw: &str| {
+            let model = grok_model(raw);
+            (model.name, model.fast)
+        };
+        assert_eq!(reduce("grok-4.7-xhigh-fast"), ("grok-4.7".into(), true));
+        assert_eq!(
+            reduce("claude-4.6-opus-high-thinking"),
+            ("claude-opus-4-6".into(), false)
+        );
+        assert_eq!(
+            reduce("claude-opus-4-8-thinking-max-fast"),
+            ("claude-opus-4-8".into(), true)
+        );
+        assert_eq!(reduce("claude-4-sonnet"), ("claude-sonnet-4".into(), false));
+        assert_eq!(reduce("gpt-5.5-extra-high-fast"), ("gpt-5.5".into(), true));
+        assert_eq!(
+            reduce("gpt-6.2-sol[context=272k,reasoning=xhigh,fast=false]"),
+            ("gpt-6.2-sol".into(), false)
+        );
+        assert_eq!(
+            reduce("grok-4.7[context=500k,fast=true]"),
+            ("grok-4.7-500k".into(), true)
+        );
+        assert_eq!(reduce("default"), ("default".into(), false));
+    }
+
+    #[test]
+    fn grok_build_prices_listed_models_and_auto() {
+        let call = usage(1_000_000, 0, 0, 1_000_000);
+        let cost = |model: &str| estimate_cost(Agent::Grok, model, call);
+        assert!((cost("grok-4.7-xhigh").unwrap() - 8.0).abs() < 1e-9);
+        assert!((cost("grok-4.7-xhigh-fast").unwrap() - 16.0).abs() < 1e-9);
+        assert!((cost("composer-2.5-fast").unwrap() - 18.0).abs() < 1e-9);
+        assert!((cost("claude-4.5-sonnet-thinking").unwrap() - 18.0).abs() < 1e-9);
+        for exact in [
+            "grok-4.7",
+            "composer-2.5",
+            "claude-opus-4-7-thinking-high",
+            "gpt-6.2-sol",
+        ] {
+            assert!(!is_approximate_price(Agent::Grok, exact), "{exact}");
+        }
+        // Auto is billed as Composer 2.5.
+        assert!((cost("default").unwrap() - 3.0).abs() < 1e-9);
+        assert!(is_approximate_price(Agent::Grok, "default"));
+        // A fast call on a model without a fast row uses the normal row.
+        assert!((cost("gpt-6.2-sol-fast").unwrap() - 12.0).abs() < 1e-9);
+        assert!(is_approximate_price(Agent::Grok, "gpt-6.2-sol-fast"));
+        // Models the page does not list stay unpriced.
+        for unlisted in ["composer-1", "gpt-5.2", "qwen3-max", "kimi-k2-instruct"] {
+            assert!(cost(unlisted).is_none(), "{unlisted}");
+            assert!(!is_approximate_price(Agent::Grok, unlisted));
+        }
+    }
+
+    #[test]
+    fn grok_build_cache_writes_follow_the_page() {
+        assert!(has_cache_write_rate(
+            Agent::Grok,
+            "claude-4.6-sonnet-medium"
+        ));
+        assert!(!has_cache_write_rate(Agent::Grok, "grok-4.7"));
+        // Without a listed write price, a recorded cache write is billed as input.
+        let write = usage(0, 0, 1_000_000, 0);
+        assert!((estimate_cost(Agent::Grok, "grok-4.7", write).unwrap() - 2.0).abs() < 1e-9);
+        assert!(
+            (estimate_cost(Agent::Grok, "claude-sonnet-4-6", write).unwrap() - 3.75).abs() < 1e-9
+        );
+    }
 
     fn usage(input: u64, cached: u64, creation: u64, output: u64) -> NormalizedUsage {
         NormalizedUsage {

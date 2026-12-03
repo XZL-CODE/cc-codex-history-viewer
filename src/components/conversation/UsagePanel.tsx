@@ -26,6 +26,7 @@ import type {
 } from "@/lib/types";
 import { useT, type DictKey } from "@/i18n";
 import { StatCard } from "@/components/StatCard";
+import { UsageQualityNotes, UsageQualityTags } from "@/components/UsageQuality";
 import {
   absoluteTime,
   cacheHitRate,
@@ -51,6 +52,14 @@ const SERIES: { key: keyof CostParts; labelKey: DictKey; color: string }[] = [
   { key: "uncachedInput", labelKey: "usageSeriesUncached", color: "var(--series-3)" },
   { key: "output", labelKey: "usageSeriesOutput", color: "var(--series-4)" },
 ];
+
+/** 成本说明，按来源 */
+const COST_NOTE: Record<Agent, DictKey> = {
+  claude: "costNoteClaude",
+  codex: "costNoteCodex",
+  antigravity: "costNoteAntigravity",
+  grok: "costNoteGrok",
+};
 
 function readOpen(): boolean {
   try {
@@ -147,6 +156,8 @@ interface CallRow {
   output: number;
   reasoningOutput: number;
   estCostUsd: number | null;
+  estimated: boolean;
+  approxPrice: boolean;
 }
 
 function CallTooltip({
@@ -189,6 +200,11 @@ function CallTooltip({
             hit: formatPercent(cacheHitRate(row)),
           })}
         </div>
+        {(row.estimated || row.approxPrice) && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            <UsageQualityTags estimated={row.estimated} approxPrice={row.approxPrice} />
+          </div>
+        )}
       </div>
       <div className="mt-1 text-[10px] text-muted">{t("usageClickToJump")}</div>
     </div>
@@ -295,6 +311,14 @@ function ModelTable({ rows }: { rows: SessionModelUsage[] }) {
                 >
                   {shortModel(row.model)}
                 </span>
+                {(row.estimated || row.approxPrice) && (
+                  <span className="mt-1 flex flex-wrap gap-1">
+                    <UsageQualityTags
+                      estimated={row.estimated}
+                      approxPrice={row.approxPrice}
+                    />
+                  </span>
+                )}
               </td>
               <td className="whitespace-nowrap px-2 py-2 text-muted">
                 {row.effort ?? t("effortUnrecorded")}
@@ -488,6 +512,8 @@ export function UsagePanel({
           output: call.output,
           reasoningOutput: call.reasoningOutput,
           estCostUsd: call.estCostUsd,
+          estimated: call.estimated,
+          approxPrice: call.approxPrice,
         })),
     [breakdown.calls]
   );
@@ -554,6 +580,7 @@ export function UsagePanel({
             cost: formatUsageCost(usage),
             calls: formatNumber(calls),
           })}
+          {usage.estimatedTokens > 0 && ` · ${t("includesEstimates")}`}
         </span>
       </button>
 
@@ -754,18 +781,16 @@ export function UsagePanel({
           )}
 
           <div className="space-y-0.5 text-[11px] text-muted">
-            <p>
-              {agent === "claude"
-                ? t("costNoteClaude")
-                : agent === "codex"
-                  ? t("costNoteCodex")
-                  : t("costNoteAntigravity")}
-            </p>
+            <p>{t(COST_NOTE[agent])}</p>
             {usage.unknownModelTokens > 0 && (
               <p className="text-warning">
                 {t("unknownModelNote", { value: formatTokens(usage.unknownModelTokens) })}
               </p>
             )}
+            <UsageQualityNotes
+              estimatedTokens={usage.estimatedTokens}
+              approxPriceTokens={usage.approxPriceTokens}
+            />
             {breakdown.unattributedCalls > 0 && (
               <p>
                 {t("usageUnattributedNote", {

@@ -1,7 +1,10 @@
 // 与 Rust src-tauri/src/models.rs 一一对应的类型定义。
 
-/** antigravity = Antigravity CLI 与它接替的 Gemini CLI，两者都存在 ~/.gemini 下 */
-export type Agent = "claude" | "codex" | "antigravity";
+/**
+ * antigravity = Antigravity CLI 与它接替的 Gemini CLI，两者都存在 ~/.gemini 下；
+ * grok = Grok Build（原 Cursor）：TUI、Grok CLI、桌面应用与旧版 Cursor CLI
+ */
+export type Agent = "claude" | "codex" | "antigravity" | "grok";
 export type AgentFilter = Agent | "all";
 export type PromptOrigin = "history" | "conversation" | "both";
 
@@ -186,6 +189,10 @@ export interface ModelUsage extends TokenUsageFields {
   agent: Agent;
   model: string;
   messages: number;
+  /** 含本机估算的调用（Grok Build 没有记录用量的会话） */
+  estimated: boolean;
+  /** 含按近似价格计的调用（Grok Build 的 Auto 等） */
+  approxPrice: boolean;
 }
 
 export interface DayUsage extends TokenUsageFields {
@@ -198,7 +205,15 @@ export interface ProjectUsage extends TokenUsageFields {
   agents: Agent[];
 }
 
-export interface UsageStats extends TokenUsageFields {
+/** 估算与近似价格所占的 Token；为 0 时不提示 */
+export interface UsageQualityFields {
+  /** 本机估算的 Token（Grok Build 没有记录用量的会话） */
+  estimatedTokens: number;
+  /** 成本按近似价格计的 Token */
+  approxPriceTokens: number;
+}
+
+export interface UsageStats extends TokenUsageFields, UsageQualityFields {
   assistantMessages: number;
   byModel: ModelUsage[];
   byDay: DayUsage[];
@@ -206,7 +221,9 @@ export interface UsageStats extends TokenUsageFields {
 }
 
 /** 归属到单个会话的用量；fork/resume 复制的调用只计入最早的会话 */
-export interface SessionUsage extends Omit<TokenUsageFields, "estCostUsd"> {
+export interface SessionUsage
+  extends Omit<TokenUsageFields, "estCostUsd">,
+    UsageQualityFields {
   estCostUsd: number;
   assistantMessages: number;
 }
@@ -225,6 +242,10 @@ export interface MessageUsage extends CallTokenFields {
   estCostUsd: number | null;
   /** false：索引把这次调用归到了别的会话（resume/fork 复制进来的），不计入本会话 */
   attributed: boolean;
+  /** 本机估算的用量（Grok Build 没有记录用量的会话） */
+  estimated: boolean;
+  /** 成本按近似价格计 */
+  approxPrice: boolean;
 }
 
 /** 索引归属到本会话的一次调用（含 Claude 子代理文件里的调用，它们在本对话里没有消息） */
@@ -236,6 +257,8 @@ export interface UsageCall extends CallTokenFields {
   effort: string | null;
   estCostUsd: number | null;
   subagent: boolean;
+  estimated: boolean;
+  approxPrice: boolean;
 }
 
 /** 按模型拆分，同一模型再按推理档位分行 */
@@ -248,6 +271,8 @@ export interface SessionModelUsage extends CallTokenFields {
   estCostUsd: number | null;
   /** 全部输入按非缓存价计的成本；未知定价为 null */
   estCostNoCacheUsd: number | null;
+  estimated: boolean;
+  approxPrice: boolean;
 }
 
 /** 对话里派出子代理的那张工具卡片：消息 uuid 与卡片在该消息里的块下标 */
@@ -546,6 +571,12 @@ export interface SettingsInput {
   codexDataDir: string;
   /** Antigravity CLI 与 Gemini CLI 共用的根目录，留空为 ~/.gemini */
   geminiDataDir: string;
+  /** Grok Build TUI 与 Grok CLI 的根目录，留空为 GROK_HOME，再为 ~/.grok */
+  grokDataDir: string;
+  /** 旧版 Cursor CLI 与 agent-transcripts 的根目录，留空为 ~/.cursor */
+  cursorDataDir: string;
+  /** 桌面应用的数据目录（仍名为 Cursor），留空为系统应用数据目录下的 Cursor */
+  cursorAppDataDir: string;
   historyFile: string;
   projectsDir: string;
   sessionsDir: string;
@@ -584,10 +615,23 @@ export interface ResolvedGeminiPaths {
   geminiCliSessionsExists: boolean;
 }
 
+export interface ResolvedGrokPaths {
+  /** ~/.grok：TUI 2.x 在 agent-host/sessions，Grok CLI 1.x 在 sessions */
+  grokRoot: string;
+  /** ~/.cursor：旧版 Cursor CLI 与 agent-transcripts */
+  cursorRoot: string;
+  /** 桌面应用的 User/globalStorage/state.vscdb */
+  desktopDb: string;
+  grokRootExists: boolean;
+  cursorRootExists: boolean;
+  desktopDbExists: boolean;
+}
+
 export interface ResolvedPaths {
   claude: ResolvedClaudePaths;
   codex: ResolvedCodexPaths;
   gemini: ResolvedGeminiPaths;
+  grok: ResolvedGrokPaths;
 }
 
 export interface SettingsView extends SettingsInput {
