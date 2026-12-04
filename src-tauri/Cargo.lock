@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "cc-history-viewer"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",

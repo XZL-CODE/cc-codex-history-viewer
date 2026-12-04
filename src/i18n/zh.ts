@@ -146,6 +146,10 @@ export const zh = {
   recentPrompts: "最近的 Prompt",
   recentRecordsCount: "{count} 条记录",
   noPromptRecords: "暂无 prompt 记录。",
+  tocTitle: "目录",
+  tocActivity: "活跃度与文件夹",
+  tocTimeDistribution: "时间分布",
+  tocModelsAndFolders: "按模型与文件夹",
   cliVersionClaude: "Claude CLI {version}",
   cliVersionCodex: "Codex CLI {version}",
 

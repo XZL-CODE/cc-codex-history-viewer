@@ -147,6 +147,10 @@ export const en: Record<keyof typeof zh, string> = {
   recentPrompts: "Recent prompts",
   recentRecordsCount: "{count} records",
   noPromptRecords: "No prompt records yet.",
+  tocTitle: "Contents",
+  tocActivity: "Activity & folders",
+  tocTimeDistribution: "Time of day & week",
+  tocModelsAndFolders: "By model & folder",
   cliVersionClaude: "Claude CLI {version}",
   cliVersionCodex: "Codex CLI {version}",
 

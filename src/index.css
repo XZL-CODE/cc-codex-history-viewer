@@ -142,6 +142,18 @@ body.sidebar-resizing {
   }
 }
 
+/* 带右侧目录的页面（概览）：外层是 @container，主区域至少 900px 宽时目录占一列，
+   正文仍最宽 1040px；更窄时目录隐藏，版式与 .page-content 相同 */
+@container (min-width: 900px) {
+  .page-toc-layout {
+    width: min(1192px, calc(100% - 48px));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 128px;
+    column-gap: 24px;
+    align-items: start;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
