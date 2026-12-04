@@ -14,6 +14,7 @@ import {
   type StatsRange,
 } from "@/lib/statsRange";
 import { TokenStats } from "@/components/TokenStats";
+import { PageToc, type TocItem } from "@/components/PageToc";
 import { PromptList } from "@/components/PromptList";
 import {
   Button,
@@ -27,9 +28,20 @@ import {
 import { indexProgressLabel } from "@/components/IndexProgress";
 import { errMessage } from "@/lib/api";
 import { useT } from "@/i18n";
-import { absoluteTime, cn, encodePath, formatNumber } from "@/lib/utils";
+import { absoluteTime, cn, encodePath, formatNumber, usageTotal } from "@/lib/utils";
 import { AgentFilterControl } from "@/components/AgentBadge";
 import type { ProjectCount } from "@/lib/types";
+
+/** 概览页各区块的锚点，供右侧目录跳转 */
+const ANCHOR = {
+  overview: "home-overview",
+  activity: "home-activity",
+  time: "home-time",
+  token: "home-token",
+  daily: "home-daily",
+  models: "home-models",
+  recent: "home-recent",
+} as const;
 
 function StatsSkeleton() {
   return (
@@ -134,157 +146,192 @@ export function Home() {
     return parts.join(" · ");
   }, [indexProgress, metaQ.data, statsQ.data?.cliVersions, t]);
 
+  // 目录只列页面上实际存在的区块：统计没加载出来时只有概览与最近 Prompt
+  const tocItems = useMemo<TocItem[]>(() => {
+    const items: TocItem[] = [{ id: ANCHOR.overview, label: t("overviewTitle") }];
+    if (statsQ.data) {
+      items.push(
+        { id: ANCHOR.activity, label: t("tocActivity") },
+        { id: ANCHOR.time, label: t("tocTimeDistribution") },
+        { id: ANCHOR.token, label: t("tokenUsageTitle") }
+      );
+      if (usageTotal(statsQ.data.usage) > 0) {
+        items.push(
+          { id: ANCHOR.daily, label: t("dailyCost"), level: 1 },
+          { id: ANCHOR.models, label: t("tocModelsAndFolders"), level: 1 }
+        );
+      }
+    }
+    items.push({ id: ANCHOR.recent, label: t("recentPrompts") });
+    return items;
+  }, [statsQ.data, t]);
+
   return (
-    <div className="page-content space-y-5 py-6">
-      <header className="flex items-start justify-between gap-5">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold text-foreground">
-            {t("overviewTitle")}
-          </h1>
-          <p className="mt-0.5 text-xs text-muted">{metaLine}</p>
-        </div>
-      </header>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <RangeControl value={range} onChange={setRange} />
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-xs font-medium text-muted max-[1080px]:hidden">
-            {t("overviewAgentSource")}
-          </span>
-          <AgentFilterControl
-            value={agentFilter}
-            onChange={setAgentFilter}
-            ariaLabel={t("overviewAgentSource")}
-          />
-        </div>
-      </div>
-
-      {statsQ.isLoading ? (
-        <StatsSkeleton />
-      ) : statsQ.isError ? (
-        <CenterMessage
-          icon={<AlertTriangle size={28} />}
-          title={t("cannotLoadData")}
-          hint={t("cannotLoadDataHint", { error: errMessage(statsQ.error) })}
-          action={
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void statsQ.refetch()}
-              >
-                {t("retry")}
-              </Button>
-              <Button size="sm" onClick={openSettings}>
-                <Settings size={14} />
-                {t("openSettings")}
-              </Button>
+    // 主区域够宽时右侧多一列目录（见 index.css 的 .page-toc-layout）
+    <div className="@container">
+      <div className="page-content page-toc-layout py-6">
+        <div className="min-w-0 space-y-5">
+          <header
+            id={ANCHOR.overview}
+            className="flex scroll-mt-6 items-start justify-between gap-5"
+          >
+            <div className="min-w-0">
+              <h1 className="text-xl font-semibold text-foreground">
+                {t("overviewTitle")}
+              </h1>
+              <p className="mt-0.5 text-xs text-muted">{metaLine}</p>
             </div>
-          }
-        />
-      ) : statsQ.data ? (
-        <div
-          className={cn(
-            "space-y-5 transition-opacity duration-200",
-            statsQ.isPlaceholderData && "opacity-60"
-          )}
-        >
-          <StatsOverview stats={statsQ.data} agentFilter={agentFilter} />
+          </header>
 
-          <div className="grid min-w-0 grid-cols-[minmax(0,1.6fr)_minmax(300px,0.9fr)] gap-3.5 max-[1200px]:grid-cols-1">
-            <Card className="min-h-[240px] min-w-0">
-              <CardHeader className="flex items-start justify-between">
-                <div>
-                  <CardTitle>{t("heatmapTitle")}</CardTitle>
-                  <p className="mt-1 text-xs text-muted">
-                    {t("promptCountMetric")}
-                  </p>
-                </div>
-                <CalendarDays size={17} className="text-muted" />
-              </CardHeader>
-              <CardContent>
-                <ActivityHeatmap
-                  data={statsQ.data.byDay}
-                  rangeStart={resolvedRange.start}
-                  rangeEnd={resolvedRange.end}
-                />
-              </CardContent>
-            </Card>
-            <Card className="min-w-0">
-              <CardHeader className="flex items-start justify-between">
-                <div>
-                  <CardTitle>{t("topActiveFolders")}</CardTitle>
-                  <p className="mt-1 text-xs text-muted">
-                    {t("sortedByPromptCount")}
-                  </p>
-                </div>
-                <ListTree size={17} className="text-muted" />
-              </CardHeader>
-              <CardContent>
-                <TopProjectsList data={statsQ.data.topProjects} />
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      ) : null}
-
-      <section>
-        <div className="mb-2.5 flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-foreground">
-            {t("recentPrompts")}
-          </h2>
-          <span className="text-[11px] text-muted">
-            {t("recentRecordsCount", {
-              count: formatNumber(recentItems.length),
-            })}
-          </span>
-        </div>
-        {recentQ.isLoading ? (
-          <ListSkeleton />
-        ) : recentQ.isError ? (
-          <p className="text-xs text-muted">
-            {t("loadFailedWithError", { error: errMessage(recentQ.error) })}
-          </p>
-        ) : recentItems.length > 0 ? (
-          <PromptList
-            items={recentItems}
-            showProject
-            showAgentBadge={agentFilter === "all"}
-          />
-        ) : (
-          <p className="text-xs text-muted">{t("noPromptRecords")}</p>
-        )}
-      </section>
-
-      {statsQ.data ? (
-        <div
-          className={cn(
-            "space-y-5 transition-opacity duration-200",
-            statsQ.isPlaceholderData && "opacity-60"
-          )}
-        >
-          <div className="grid min-w-0 grid-cols-2 gap-3 max-[1200px]:grid-cols-1">
-            <Card>
-              <CardHeader>
-                <CardTitle>{t("hourlyDistribution")}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <HourChart data={statsQ.data.byHour} />
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle>{t("weekdayDistribution")}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <WeekdayChart data={statsQ.data.byWeekday} />
-              </CardContent>
-            </Card>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <RangeControl value={range} onChange={setRange} />
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-xs font-medium text-muted max-[1080px]:hidden">
+                {t("overviewAgentSource")}
+              </span>
+              <AgentFilterControl
+                value={agentFilter}
+                onChange={setAgentFilter}
+                ariaLabel={t("overviewAgentSource")}
+              />
+            </div>
           </div>
 
-          <TokenStats usage={statsQ.data.usage} agentFilter={agentFilter} />
+          {statsQ.isLoading ? (
+            <StatsSkeleton />
+          ) : statsQ.isError ? (
+            <CenterMessage
+              icon={<AlertTriangle size={28} />}
+              title={t("cannotLoadData")}
+              hint={t("cannotLoadDataHint", { error: errMessage(statsQ.error) })}
+              action={
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void statsQ.refetch()}
+                  >
+                    {t("retry")}
+                  </Button>
+                  <Button size="sm" onClick={openSettings}>
+                    <Settings size={14} />
+                    {t("openSettings")}
+                  </Button>
+                </div>
+              }
+            />
+          ) : statsQ.data ? (
+            <div
+              className={cn(
+                "space-y-5 transition-opacity duration-200",
+                statsQ.isPlaceholderData && "opacity-60"
+              )}
+            >
+              <StatsOverview stats={statsQ.data} agentFilter={agentFilter} />
+
+              <div
+                id={ANCHOR.activity}
+                className="grid min-w-0 scroll-mt-4 grid-cols-[minmax(0,1.6fr)_minmax(300px,0.9fr)] gap-3.5 max-[1200px]:grid-cols-1"
+              >
+                <Card className="min-h-[240px] min-w-0">
+                  <CardHeader className="flex items-start justify-between">
+                    <div>
+                      <CardTitle>{t("heatmapTitle")}</CardTitle>
+                      <p className="mt-1 text-xs text-muted">
+                        {t("promptCountMetric")}
+                      </p>
+                    </div>
+                    <CalendarDays size={17} className="text-muted" />
+                  </CardHeader>
+                  <CardContent>
+                    <ActivityHeatmap
+                      data={statsQ.data.byDay}
+                      rangeStart={resolvedRange.start}
+                      rangeEnd={resolvedRange.end}
+                    />
+                  </CardContent>
+                </Card>
+                <Card className="min-w-0">
+                  <CardHeader className="flex items-start justify-between">
+                    <div>
+                      <CardTitle>{t("topActiveFolders")}</CardTitle>
+                      <p className="mt-1 text-xs text-muted">
+                        {t("sortedByPromptCount")}
+                      </p>
+                    </div>
+                    <ListTree size={17} className="text-muted" />
+                  </CardHeader>
+                  <CardContent>
+                    <TopProjectsList data={statsQ.data.topProjects} />
+                  </CardContent>
+                </Card>
+              </div>
+
+              <div
+                id={ANCHOR.time}
+                className="grid min-w-0 scroll-mt-4 grid-cols-2 gap-3 max-[1200px]:grid-cols-1"
+              >
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{t("hourlyDistribution")}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <HourChart data={statsQ.data.byHour} />
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{t("weekdayDistribution")}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <WeekdayChart data={statsQ.data.byWeekday} />
+                  </CardContent>
+                </Card>
+              </div>
+
+              <TokenStats
+                usage={statsQ.data.usage}
+                agentFilter={agentFilter}
+                anchors={{
+                  section: ANCHOR.token,
+                  daily: ANCHOR.daily,
+                  models: ANCHOR.models,
+                }}
+              />
+            </div>
+          ) : null}
+
+          <section id={ANCHOR.recent} className="scroll-mt-4">
+            <div className="mb-2.5 flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-foreground">
+                {t("recentPrompts")}
+              </h2>
+              <span className="text-[11px] text-muted">
+                {t("recentRecordsCount", {
+                  count: formatNumber(recentItems.length),
+                })}
+              </span>
+            </div>
+            {recentQ.isLoading ? (
+              <ListSkeleton />
+            ) : recentQ.isError ? (
+              <p className="text-xs text-muted">
+                {t("loadFailedWithError", { error: errMessage(recentQ.error) })}
+              </p>
+            ) : recentItems.length > 0 ? (
+              <PromptList
+                items={recentItems}
+                showProject
+                showAgentBadge={agentFilter === "all"}
+              />
+            ) : (
+              <p className="text-xs text-muted">{t("noPromptRecords")}</p>
+            )}
+          </section>
         </div>
-      ) : null}
+
+        <PageToc items={tocItems} className="hidden @min-[900px]:block" />
+      </div>
     </div>
   );
 }

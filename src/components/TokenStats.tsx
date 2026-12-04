@@ -289,18 +289,27 @@ function ProjectUsageList({
   );
 }
 
+/** 页内目录跳转用的锚点 id；没有用量时只有 section */
+export interface TokenStatsAnchors {
+  section: string;
+  daily: string;
+  models: string;
+}
+
 export function TokenStats({
   usage,
   agentFilter,
+  anchors,
 }: {
   usage: UsageStats;
   agentFilter: AgentFilter;
+  anchors?: TokenStatsAnchors;
 }) {
   const t = useT();
   const total = totalTokens(usage);
   if (total === 0) {
     return (
-      <section>
+      <section id={anchors?.section} className="scroll-mt-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">{t("tokenUsageTitle")}</h2>
         <Card>
           <CardContent className="py-10 text-center text-xs text-muted">{t("noTokenData")}</CardContent>
@@ -332,7 +341,7 @@ export function TokenStats({
     usage.estimatedTokens > 0 ? ` · ${t("includesEstimates")}` : "";
 
   return (
-    <section className="min-w-0 space-y-3">
+    <section id={anchors?.section} className="min-w-0 scroll-mt-4 space-y-3">
       <h2 className="text-sm font-semibold text-foreground">{t("tokenUsageTitle")}</h2>
       <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         <StatCard
@@ -401,12 +410,15 @@ export function TokenStats({
         />
       </div>
 
-      <Card className="min-w-0">
+      <Card id={anchors?.daily} className="min-w-0 scroll-mt-4">
         <CardHeader><CardTitle>{t("dailyCost")}</CardTitle></CardHeader>
         <CardContent><DayUsageChart data={usage.byDay} /></CardContent>
       </Card>
 
-      <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
+      <div
+        id={anchors?.models}
+        className="grid min-w-0 scroll-mt-4 grid-cols-1 gap-3 xl:grid-cols-2"
+      >
         <Card className="min-w-0">
           <CardHeader><CardTitle>{t("byModel")}</CardTitle></CardHeader>
           <CardContent>
