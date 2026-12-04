@@ -139,7 +139,7 @@ Grok Build 是 Cursor 改名后的产品家族。会话的「来源」显示 `gr
 - **SQLite 只读**：TUI 2.x、桌面应用与 Cursor CLI 的正文只存在 SQLite 里。数据库以只读方式打开，被正在运行的应用锁住时改用 immutable 方式；不写入、不整库复制，只读会话正文用到的键，不读检查点、代码块 diff 等。
 - **消息 blob**：TUI 2.x、桌面应用的新会话（只存 `conversationState`）与 Cursor CLI 的消息是 JSON blob，顺序记在会话根节点（protobuf）里；只解析根节点中给出消息顺序的字段，工具结果按 `toolCallId` 与调用配对。TUI 会话的根节点解析不出消息时，按写入顺序读取会话自己的 blob。
 - **桌面应用旧会话**：消息是一条一行的 `bubbleId:<会话>:<消息>`，按 `fullConversationHeadersOnly` 或 `composerConvHeaders:*` 分块里的顺序读取，没列在顺序里的是副本，不读；更早的版本把消息内联在 `conversation` 里。没有任何消息的会话（空草稿）不列出。
-- **用户消息**：只取 `<user_query>` 里的文字，注入的规则、打开的文件等上下文块不算 Prompt；转录里的 `<timestamp>` 标签给出精确到分钟的发送时间。只存 `conversationState` 的桌面会话没有逐条消息时间，其余消息按会话起止时间排布。
+- **用户消息**：只取 `<user_query>` 里的文字，注入的规则、打开的文件等上下文块不算 Prompt；转录里的 `<timestamp>` 标签给出精确到分钟的发送时间。只存 `conversationState` 的桌面会话没有逐条消息时间，没有时间的消息沿用前一条的时间（开头的用会话开始时间）。
 - **工作目录**：会话自己记录的优先（TUI 的 `meta.json`、Grok CLI 的 `summary.json` 或会话所在目录名、桌面应用会话的工作区字段）；没有时依次取 Prompt 历史、桌面应用会话所在窗口（`workspaceStorage`）、Cursor CLI 目录名（工作目录的 md5，与已知工作目录比对）、转录目录的 slug，最后沿用父会话。
 - **同一会话只算一次**：数据库里有的会话以数据库为准，agent-transcripts 只补数据库里没有或解析不出消息的会话。
 - **子代理**：桌面应用按父会话的 `subagentComposerIds` 或子会话的 `subagentInfo.parentComposerId` 认定子代理，Grok CLI 读子代理会话 `summary.json` 里的类型与父会话 ID。不单独列为会话和 Prompt，调用并入父会话。
