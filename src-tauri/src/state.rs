@@ -85,11 +85,68 @@ impl GeminiDataPaths {
     }
 }
 
+/// The Grok Build source: the TUI and Grok CLI under `~/.grok`, the old Cursor CLI and the
+/// agent transcripts under `~/.cursor`, and the desktop app's data directory.
+#[derive(Debug, Clone)]
+pub struct GrokDataPaths {
+    pub grok_root: PathBuf,
+    /// TUI 2.x sessions, `agent-host/sessions/<session id>/`.
+    pub tui_sessions: PathBuf,
+    /// TUI 2.x transcripts, `agent-host/projects/<slug>/agent-transcripts/`.
+    pub tui_projects: PathBuf,
+    /// Grok CLI 1.x sessions and every version's `prompt_history.jsonl`, `sessions/<cwd>/`.
+    pub cli_sessions: PathBuf,
+    /// `~/.cursor`, and on Linux also `~/.config/cursor`: old Cursor CLI chats under `chats/`,
+    /// agent transcripts under `projects/<slug>/agent-transcripts/`.
+    pub cursor_roots: Vec<PathBuf>,
+    /// The desktop app's data directory, still named `Cursor`.
+    pub desktop_root: PathBuf,
+}
+
+impl GrokDataPaths {
+    pub fn under(grok_root: PathBuf, cursor_roots: Vec<PathBuf>, desktop_root: PathBuf) -> Self {
+        let agent_host = grok_root.join("agent-host");
+        Self {
+            tui_sessions: agent_host.join("sessions"),
+            tui_projects: agent_host.join("projects"),
+            cli_sessions: grok_root.join("sessions"),
+            grok_root,
+            cursor_roots,
+            desktop_root,
+        }
+    }
+
+    /// The desktop app's global database: sessions and their messages.
+    pub fn desktop_db(&self) -> PathBuf {
+        self.desktop_root
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb")
+    }
+
+    /// One directory per opened folder, each naming its folder and its sessions.
+    pub fn desktop_workspaces(&self) -> PathBuf {
+        self.desktop_root.join("User").join("workspaceStorage")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DataPaths {
     pub claude: ClaudeDataPaths,
     pub codex: CodexDataPaths,
     pub gemini: GeminiDataPaths,
+    pub grok: GrokDataPaths,
+}
+
+/// Environment the data roots default from; [`resolve_from_settings`] reads the real one.
+#[derive(Debug, Clone, Default)]
+pub struct DataRootEnv {
+    pub codex_home: Option<OsString>,
+    pub grok_home: Option<OsString>,
+    pub home: Option<PathBuf>,
+    /// The system's application data directory (`~/Library/Application Support`, `%APPDATA%`,
+    /// `$XDG_CONFIG_HOME` or `~/.config`).
+    pub config_dir: Option<PathBuf>,
 }
 
 fn project_root() -> PathBuf {
@@ -152,6 +209,25 @@ pub fn resolve_from_settings_with(
     codex_home: Option<OsString>,
     home: Option<PathBuf>,
 ) -> Result<DataPaths, String> {
+    resolve_from_settings_env(
+        settings,
+        &DataRootEnv {
+            codex_home,
+            grok_home: None,
+            config_dir: home.as_ref().map(|home| home.join(".config")),
+            home,
+        },
+    )
+}
+
+/// Every root: the explicit setting, then the environment variable where the agent has one,
+/// then the default under the home or application data directory.
+pub fn resolve_from_settings_env(
+    settings: &SettingsInput,
+    env: &DataRootEnv,
+) -> Result<DataPaths, String> {
+    let codex_home = env.codex_home.clone();
+    let home = env.home.clone();
     let claude_root = if settings.claude_data_dir.trim().is_empty() {
         home.as_ref()
             .map(|path| path.join(".claude"))
@@ -181,8 +257,41 @@ pub fn resolve_from_settings_with(
     let gemini_root = if !settings.gemini_data_dir.trim().is_empty() {
         PathBuf::from(settings.gemini_data_dir.trim())
     } else {
-        home.map(|path| path.join(".gemini"))
+        home.as_ref()
+            .map(|path| path.join(".gemini"))
             .ok_or_else(|| "Unable to locate ~/.gemini; configure geminiDataDir.".to_string())?
+    };
+
+    let grok_root = if !settings.grok_data_dir.trim().is_empty() {
+        PathBuf::from(settings.grok_data_dir.trim())
+    } else if let Some(path) = env.grok_home.clone().filter(|path| !path.is_empty()) {
+        PathBuf::from(path)
+    } else {
+        home.as_ref()
+            .map(|path| path.join(".grok"))
+            .ok_or_else(|| "Unable to locate ~/.grok; configure grokDataDir.".to_string())?
+    };
+    let cursor_roots = if !settings.cursor_data_dir.trim().is_empty() {
+        vec![PathBuf::from(settings.cursor_data_dir.trim())]
+    } else {
+        let home = home
+            .as_ref()
+            .ok_or_else(|| "Unable to locate ~/.cursor; configure cursorDataDir.".to_string())?;
+        let mut roots = vec![home.join(".cursor")];
+        if cfg!(target_os = "linux") {
+            roots.push(home.join(".config").join("cursor"));
+        }
+        roots
+    };
+    let desktop_root = if !settings.cursor_app_data_dir.trim().is_empty() {
+        PathBuf::from(settings.cursor_app_data_dir.trim())
+    } else {
+        env.config_dir
+            .as_ref()
+            .map(|path| path.join("Cursor"))
+            .ok_or_else(|| {
+                "Unable to locate the Grok Build app data; configure cursorAppDataDir.".to_string()
+            })?
     };
 
     Ok(DataPaths {
@@ -199,11 +308,20 @@ pub fn resolve_from_settings_with(
             root: codex_root,
         },
         gemini: GeminiDataPaths::under(gemini_root),
+        grok: GrokDataPaths::under(grok_root, cursor_roots, desktop_root),
     })
 }
 
 pub fn resolve_from_settings(settings: &SettingsInput) -> Result<DataPaths, String> {
-    resolve_from_settings_with(settings, std::env::var_os("CODEX_HOME"), dirs::home_dir())
+    resolve_from_settings_env(
+        settings,
+        &DataRootEnv {
+            codex_home: std::env::var_os("CODEX_HOME"),
+            grok_home: std::env::var_os("GROK_HOME"),
+            home: dirs::home_dir(),
+            config_dir: dirs::config_dir(),
+        },
+    )
 }
 
 pub fn resolve_data_paths(app: &AppHandle) -> Result<DataPaths, String> {
@@ -271,6 +389,64 @@ mod tests {
         assert_eq!(
             explicit.gemini.gemini_tmp,
             PathBuf::from("/synthetic/setting-gemini/tmp")
+        );
+    }
+
+    #[test]
+    fn grok_roots_follow_setting_then_env_then_home() {
+        let mut settings = SettingsInput::default();
+        let env = DataRootEnv {
+            codex_home: None,
+            grok_home: Some(OsString::from("/synthetic/env-grok")),
+            home: Some(PathBuf::from("/synthetic/home")),
+            config_dir: Some(PathBuf::from("/synthetic/appdata")),
+        };
+        let from_env = resolve_from_settings_env(&settings, &env).unwrap();
+        assert_eq!(
+            from_env.grok.grok_root,
+            PathBuf::from("/synthetic/env-grok")
+        );
+        assert_eq!(
+            from_env.grok.tui_sessions,
+            PathBuf::from("/synthetic/env-grok/agent-host/sessions")
+        );
+        assert_eq!(
+            from_env.grok.cursor_roots[0],
+            PathBuf::from("/synthetic/home/.cursor")
+        );
+        assert_eq!(
+            from_env.grok.desktop_db(),
+            PathBuf::from("/synthetic/appdata/Cursor/User/globalStorage/state.vscdb")
+        );
+
+        let from_home = resolve_from_settings_env(
+            &settings,
+            &DataRootEnv {
+                grok_home: None,
+                ..env.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            from_home.grok.grok_root,
+            PathBuf::from("/synthetic/home/.grok")
+        );
+
+        settings.grok_data_dir = "/synthetic/setting-grok".to_string();
+        settings.cursor_data_dir = "/synthetic/setting-cursor".to_string();
+        settings.cursor_app_data_dir = "/synthetic/setting-app".to_string();
+        let explicit = resolve_from_settings_env(&settings, &env).unwrap();
+        assert_eq!(
+            explicit.grok.grok_root,
+            PathBuf::from("/synthetic/setting-grok")
+        );
+        assert_eq!(
+            explicit.grok.cursor_roots,
+            vec![PathBuf::from("/synthetic/setting-cursor")]
+        );
+        assert_eq!(
+            explicit.grok.desktop_root,
+            PathBuf::from("/synthetic/setting-app")
         );
     }
 }

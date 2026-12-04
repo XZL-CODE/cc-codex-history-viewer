@@ -8,16 +8,19 @@ const AGENT_LABEL: Record<Agent, DictKey> = {
   claude: "agentClaude",
   codex: "agentCodex",
   antigravity: "agentAntigravity",
+  grok: "agentGrok",
 };
 const AGENT_TONE = {
   claude: "warning",
   codex: "success",
   antigravity: "info",
+  grok: "grok",
 } as const satisfies Record<Agent, string>;
 const AGENT_DOT: Record<Agent, string> = {
   claude: "bg-warning",
   codex: "bg-success",
   antigravity: "bg-info",
+  grok: "bg-grok",
 };
 
 export function AgentBadge({

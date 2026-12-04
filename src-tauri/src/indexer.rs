@@ -4,7 +4,7 @@ use crate::models::*;
 use crate::parser::{self, ConvFileResult, RawPrompt, SubagentInfo, UsageEntry};
 use crate::pricing;
 use crate::state::DataPaths;
-use crate::{antigravity_parser, codex_parser, gemini_parser};
+use crate::{antigravity_parser, codex_parser, gemini_parser, grok_parser, grok_usage};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEDUP_WINDOW_MS: i64 = 5 * 60 * 1000;
-const CACHE_VERSION: u32 = 9;
+const CACHE_VERSION: u32 = 10;
+/// Desktop sessions parsed over one database connection.
+const DESKTOP_BATCH: usize = 64;
+/// A desktop session waiting to be parsed: cache key, fingerprint, composer ID.
+type DesktopSession = (String, FileFingerprint, String);
 
 pub struct AppIndex {
     pub prompts: Vec<PromptEntry>,
@@ -34,10 +38,12 @@ pub struct AppIndex {
     projects_claude: Vec<ProjectInfo>,
     projects_codex: Vec<ProjectInfo>,
     projects_antigravity: Vec<ProjectInfo>,
+    projects_grok: Vec<ProjectInfo>,
     stats_all: AppStats,
     stats_claude: AppStats,
     stats_codex: AppStats,
     stats_antigravity: AppStats,
+    stats_grok: AppStats,
     pub source_files: usize,
     pub built_at: i64,
     pub from_cache: bool,
@@ -50,6 +56,7 @@ impl AppIndex {
             AgentFilter::Claude => &self.projects_claude,
             AgentFilter::Codex => &self.projects_codex,
             AgentFilter::Antigravity => &self.projects_antigravity,
+            AgentFilter::Grok => &self.projects_grok,
             AgentFilter::All => &self.projects_all,
         }
     }
@@ -59,6 +66,7 @@ impl AppIndex {
             AgentFilter::Claude => &self.stats_claude,
             AgentFilter::Codex => &self.stats_codex,
             AgentFilter::Antigravity => &self.stats_antigravity,
+            AgentFilter::Grok => &self.stats_grok,
             AgentFilter::All => &self.stats_all,
         }
     }
@@ -157,6 +165,10 @@ struct FileFingerprint {
 }
 
 impl FileFingerprint {
+    fn is_present(self) -> bool {
+        self.mtime_ns > 0 || self.len > 0
+    }
+
     fn read(path: &Path) -> Self {
         fs::metadata(path)
             .ok()
@@ -244,6 +256,9 @@ fn write_cache(path: &Path, cache: &CacheV5) {
 struct FileSpec {
     agent: Agent,
     path: PathBuf,
+    /// Set when the file's own metadata does not show changes: Grok Build session directories
+    /// and desktop sessions, which share one database.
+    fingerprint: Option<FileFingerprint>,
 }
 
 /// Progress callback invoked from parser worker threads while an index builds.
@@ -289,17 +304,20 @@ fn build(
             .unwrap_or_else(CacheV5::empty)
     };
 
-    let history_specs = [
-        (Agent::Claude, paths.claude.history.as_path()),
-        (Agent::Codex, paths.codex.history.as_path()),
-        (
-            Agent::Antigravity,
-            paths.gemini.antigravity_history.as_path(),
-        ),
+    let mut history_specs = vec![
+        (Agent::Claude, paths.claude.history.clone()),
+        (Agent::Codex, paths.codex.history.clone()),
+        (Agent::Antigravity, paths.gemini.antigravity_history.clone()),
     ];
+    history_specs.extend(
+        grok_parser::history_files(&paths.grok)
+            .into_iter()
+            .map(|path| (Agent::Grok, path)),
+    );
     let mut histories = HashMap::new();
     let mut history_changed = false;
     for (agent, path) in history_specs {
+        let path = path.as_path();
         let key = cache_key(agent, path);
         let fingerprint = FileFingerprint::read(path);
         let cached = old.histories.remove(&key);
@@ -315,6 +333,7 @@ fn build(
                     Agent::Claude => parser::parse_history(path),
                     Agent::Codex => codex_parser::parse_history(path),
                     Agent::Antigravity => antigravity_parser::parse_history(path),
+                    Agent::Grok => grok_parser::parse_history(path),
                 }
             }
         };
@@ -332,7 +351,9 @@ fn build(
     let mut to_parse = Vec::new();
     for spec in specs {
         let key = cache_key(spec.agent, &spec.path);
-        let fingerprint = FileFingerprint::read(&spec.path);
+        let fingerprint = spec
+            .fingerprint
+            .unwrap_or_else(|| FileFingerprint::read(&spec.path));
         match old.files.remove(&key) {
             Some(record)
                 if !force && record.agent == spec.agent && record.fingerprint == fingerprint =>
@@ -386,29 +407,76 @@ fn build(
     index
 }
 
+type ParsedFile = (String, FileFingerprint, ConvFileResult);
+
+/// Parse files in parallel. Grok Build desktop sessions of one database are parsed in batches
+/// that share a connection.
 fn parse_files_parallel(
     items: Vec<(String, FileFingerprint, FileSpec)>,
     progress: ProgressFn,
-) -> Vec<(String, FileFingerprint, ConvFileResult)> {
+) -> Vec<ParsedFile> {
     let total = items.len();
     let finished = AtomicUsize::new(0);
-    items
+    let report = |count: usize| {
+        let done = finished.fetch_add(count, Ordering::Relaxed) + count;
+        progress(IndexProgress {
+            phase: IndexPhase::Parsing,
+            done,
+            total,
+        });
+    };
+
+    let mut files = Vec::new();
+    let mut desktop: HashMap<PathBuf, Vec<DesktopSession>> = HashMap::new();
+    for (key, fingerprint, spec) in items {
+        match (spec.agent, grok_parser::desktop_session(&spec.path)) {
+            (Agent::Grok, Some((db, id))) => {
+                desktop.entry(db).or_default().push((key, fingerprint, id));
+            }
+            _ => files.push((key, fingerprint, spec)),
+        }
+    }
+    let batches: Vec<(PathBuf, Vec<DesktopSession>)> = desktop
+        .into_iter()
+        .flat_map(|(db, sessions)| {
+            sessions
+                .chunks(DESKTOP_BATCH)
+                .map(|chunk| (db.clone(), chunk.to_vec()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    let mut parsed: Vec<ParsedFile> = files
         .into_par_iter()
         .filter_map(|(key, fingerprint, spec)| {
             let result = match spec.agent {
                 Agent::Claude => parser::parse_conversation_file(&spec.path),
                 Agent::Codex => codex_parser::parse_rollout_file(&spec.path),
                 Agent::Antigravity => antigravity_parser::parse_file(&spec.path),
+                Agent::Grok => grok_parser::parse_file(&spec.path),
             };
-            let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
-            progress(IndexProgress {
-                phase: IndexPhase::Parsing,
-                done,
-                total,
-            });
+            report(1);
             result.map(|result| (key, fingerprint, result))
         })
-        .collect()
+        .collect();
+    parsed.extend(
+        batches
+            .into_par_iter()
+            .flat_map_iter(|(db, chunk)| {
+                let ids: Vec<String> = chunk.iter().map(|(_, _, id)| id.clone()).collect();
+                let results = grok_parser::parse_desktop_batch(&db, &ids);
+                report(chunk.len());
+                chunk
+                    .into_iter()
+                    .zip(results)
+                    .filter_map(|((key, fingerprint, _), result)| {
+                        result.map(|result| (key, fingerprint, result))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>(),
+    );
+    parsed
 }
 
 fn collect_source_files(paths: &DataPaths) -> Vec<FileSpec> {
@@ -422,6 +490,17 @@ fn collect_source_files(paths: &DataPaths) -> Vec<FileSpec> {
         &mut files,
     );
     collect_antigravity_files(paths, &mut files);
+    files.extend(
+        grok_parser::collect_files(&paths.grok)
+            .into_iter()
+            .map(|file| FileSpec {
+                agent: Agent::Grok,
+                path: file.path,
+                fingerprint: file
+                    .signature
+                    .map(|(mtime_ns, len)| FileFingerprint { mtime_ns, len }),
+            }),
+    );
     files.sort_by(|left, right| {
         left.agent
             .cmp(&right.agent)
@@ -454,6 +533,7 @@ fn collect_jsonl_recursive(
             files.push(FileSpec {
                 agent,
                 path: path.to_path_buf(),
+                fingerprint: None,
             });
         }
     }
@@ -468,6 +548,7 @@ fn collect_antigravity_files(paths: &DataPaths, files: &mut Vec<FileSpec>) {
                 files.push(FileSpec {
                     agent: Agent::Antigravity,
                     path,
+                    fingerprint: None,
                 });
             }
         }
@@ -490,6 +571,7 @@ fn collect_antigravity_files(paths: &DataPaths, files: &mut Vec<FileSpec>) {
                 files.push(FileSpec {
                     agent: Agent::Antigravity,
                     path: path.to_path_buf(),
+                    fingerprint: None,
                 });
             }
         }
@@ -504,10 +586,7 @@ fn assemble_index(
     from_cache: bool,
     reparsed_files: usize,
 ) -> AppIndex {
-    let source_files = cache.files.len()
-        + usize::from(paths.claude.history.is_file())
-        + usize::from(paths.codex.history.is_file())
-        + usize::from(paths.gemini.antigravity_history.is_file());
+    let source_files = source_file_count(&cache);
     let mut histories: Vec<RawPrompt> = cache
         .histories
         .into_values()
@@ -524,9 +603,12 @@ fn assemble_index(
             .then_with(|| left.path.cmp(&right.path))
     });
 
+    drop_shadowed_grok_transcripts(&mut conv);
     resolve_missing_claude_projects(&histories, &mut conv);
     associate_codex_history(&mut histories, &conv);
     resolve_antigravity_projects(paths, &mut histories, &mut conv);
+    resolve_grok_sessions(paths, &mut histories, &mut conv);
+    apply_grok_overhead(&mut conv);
 
     let mut prompts = merge_prompts(histories, &conv);
     let winners = session_winners(paths, &conv);
@@ -557,6 +639,7 @@ fn assemble_index(
     let projects_claude = aggregate_projects(&prompts, &sessions, AgentFilter::Claude);
     let projects_codex = aggregate_projects(&prompts, &sessions, AgentFilter::Codex);
     let projects_antigravity = aggregate_projects(&prompts, &sessions, AgentFilter::Antigravity);
+    let projects_grok = aggregate_projects(&prompts, &sessions, AgentFilter::Grok);
     let extra_claude_versions = collect_claude_session_versions(&paths.claude.sessions);
     let stats_all = compute_stats(
         &prompts,
@@ -590,6 +673,14 @@ fn assemble_index(
         &extra_claude_versions,
         None,
     );
+    let stats_grok = compute_stats(
+        &prompts,
+        &sessions,
+        &usage_events,
+        AgentFilter::Grok,
+        &extra_claude_versions,
+        None,
+    );
 
     AppIndex {
         prompts,
@@ -603,15 +694,228 @@ fn assemble_index(
         projects_claude,
         projects_codex,
         projects_antigravity,
+        projects_grok,
         stats_all,
         stats_claude,
         stats_codex,
         stats_antigravity,
+        stats_grok,
         source_files,
         built_at: now_ms(),
         from_cache,
         reparsed_files,
     }
+}
+
+/// History files that exist, plus session files; a database counts once however many desktop
+/// sessions it holds.
+fn source_file_count(cache: &CacheV5) -> usize {
+    let histories = cache
+        .histories
+        .values()
+        .filter(|history| history.fingerprint.is_present())
+        .count();
+    let files: HashSet<PathBuf> = cache
+        .files
+        .values()
+        .map(|record| grok_parser::file_on_disk(&record.conv.path))
+        .collect();
+    histories + files.len()
+}
+
+/// Grok Build agent transcripts only stand in for sessions no database holds.
+fn drop_shadowed_grok_transcripts(conv: &mut Vec<ConvFileResult>) {
+    let stored: HashSet<String> = conv
+        .iter()
+        .filter(|result| result.agent == Agent::Grok && !grok_parser::is_transcript(&result.path))
+        .map(|result| result.session_id.clone())
+        .collect();
+    conv.retain(|result| {
+        result.agent != Agent::Grok
+            || !grok_parser::is_transcript(&result.path)
+            || !stored.contains(&result.session_id)
+    });
+}
+
+/// Grok Build: mark desktop sessions their parent lists as sub-agents, give sessions without a
+/// working directory one (prompt history, the desktop window they were started in, the old
+/// Cursor CLI's md5-named directory, the transcript directory's slug, then the parent's), and
+/// give prompt-history lines their session's project.
+fn resolve_grok_sessions(
+    paths: &DataPaths,
+    history: &mut [RawPrompt],
+    conv: &mut [ConvFileResult],
+) {
+    let mut parent_of: HashMap<String, String> = HashMap::new();
+    for result in conv.iter().filter(|result| result.agent == Agent::Grok) {
+        for child in &result.child_session_ids {
+            if *child != result.session_id {
+                parent_of
+                    .entry(child.clone())
+                    .or_insert_with(|| result.session_id.clone());
+            }
+        }
+    }
+    for result in conv.iter_mut().filter(|result| result.agent == Agent::Grok) {
+        if let Some(parent) = parent_of.get(&result.session_id) {
+            result.is_subagent = true;
+            if result.parent_session_id.is_none() {
+                result.parent_session_id = Some(parent.clone());
+            }
+        }
+        if result.is_subagent && result.subagent_info.is_none() {
+            result.subagent_info = Some(SubagentInfo {
+                id: result.session_id.clone(),
+                ..SubagentInfo::default()
+            });
+        }
+    }
+
+    let by_session: HashMap<String, String> = history
+        .iter()
+        .filter(|prompt| prompt.agent == Agent::Grok && !prompt.project.is_empty())
+        .filter_map(|prompt| Some((prompt.session_id.clone()?, prompt.project.clone())))
+        .collect();
+    let missing = |result: &ConvFileResult| result.agent == Agent::Grok && result.project.is_none();
+    for result in conv.iter_mut().filter(|result| missing(result)) {
+        result.project = by_session.get(&result.session_id).cloned();
+    }
+    let desktop_missing = conv
+        .iter()
+        .any(|result| missing(result) && grok_parser::desktop_session(&result.path).is_some());
+    if desktop_missing {
+        let workspaces = grok_parser::desktop_workspaces(&paths.grok);
+        for result in conv.iter_mut().filter(|result| missing(result)) {
+            result.project = workspaces.get(&result.session_id).cloned();
+        }
+    }
+    if conv.iter().any(missing) {
+        let known: HashSet<String> = history
+            .iter()
+            .map(|prompt| prompt.project.clone())
+            .chain(conv.iter().filter_map(|result| result.project.clone()))
+            .filter(|project| !project.is_empty())
+            .collect();
+        let by_hash: HashMap<String, &String> = known
+            .iter()
+            .map(|project| (grok_parser::cursor_cli_hash(project), project))
+            .collect();
+        let by_slug: HashMap<String, &String> = known
+            .iter()
+            .map(|project| (grok_parser::slug_key(project), project))
+            .collect();
+        for result in conv.iter_mut().filter(|result| missing(result)) {
+            let project = grok_parser::cursor_cli_project_hash(&result.path)
+                .and_then(|hash| by_hash.get(&hash))
+                .or_else(|| {
+                    grok_parser::transcript_project_slug(&result.path)
+                        .and_then(|slug| by_slug.get(&grok_parser::slug_key(&slug)))
+                });
+            result.project = project.map(|project| (*project).clone());
+        }
+    }
+    let parents: HashMap<String, String> = conv
+        .iter()
+        .filter(|result| result.agent == Agent::Grok)
+        .filter_map(|result| Some((result.session_id.clone(), result.project.clone()?)))
+        .collect();
+    for result in conv
+        .iter_mut()
+        .filter(|result| missing(result) && result.is_subagent)
+    {
+        result.project = result
+            .parent_session_id
+            .as_ref()
+            .and_then(|parent| parents.get(parent))
+            .cloned();
+    }
+
+    for result in conv.iter_mut().filter(|result| result.agent == Agent::Grok) {
+        let Some(project) = result.project.clone().filter(|project| !project.is_empty()) else {
+            continue;
+        };
+        for prompt in &mut result.user_prompts {
+            if prompt.project.is_empty() {
+                prompt.project = project.clone();
+            }
+        }
+        for usage in &mut result.usage_entries {
+            if usage.project.is_empty() {
+                usage.project = project.clone();
+            }
+        }
+    }
+    let sessions: HashMap<&str, &str> = conv
+        .iter()
+        .filter(|result| result.agent == Agent::Grok)
+        .filter_map(|result| {
+            let project = result
+                .project
+                .as_deref()
+                .filter(|project| !project.is_empty())?;
+            Some((result.session_id.as_str(), project))
+        })
+        .collect();
+    for prompt in history
+        .iter_mut()
+        .filter(|prompt| prompt.agent == Agent::Grok)
+    {
+        if let Some(project) = prompt
+            .session_id
+            .as_deref()
+            .and_then(|session_id| sessions.get(session_id))
+        {
+            prompt.project = (*project).to_string();
+        }
+    }
+}
+
+/// Estimated Grok Build calls of sessions that recorded no fixed prompt overhead (system prompt,
+/// tool definitions) get the median overhead the source's other sessions recorded, or that of
+/// all Grok Build sessions when the source has none.
+fn apply_grok_overhead(conv: &mut [ConvFileResult]) {
+    let mut by_source: HashMap<String, Vec<u64>> = HashMap::new();
+    let mut all = Vec::new();
+    for result in conv.iter().filter(|result| result.agent == Agent::Grok) {
+        if let Some(sample) = result.overhead_sample {
+            by_source
+                .entry(result.source.clone().unwrap_or_default())
+                .or_default()
+                .push(sample);
+            all.push(sample);
+        }
+    }
+    let Some(fallback) = median(&mut all) else {
+        return;
+    };
+    let medians: HashMap<String, u64> = by_source
+        .into_iter()
+        .filter_map(|(source, mut samples)| median(&mut samples).map(|value| (source, value)))
+        .collect();
+    for result in conv.iter_mut().filter(|result| result.agent == Agent::Grok) {
+        let overhead = result
+            .source
+            .as_ref()
+            .and_then(|source| medians.get(source))
+            .copied()
+            .unwrap_or(fallback);
+        for entry in result
+            .usage_entries
+            .iter_mut()
+            .filter(|entry| entry.estimated && entry.overhead_missing)
+        {
+            grok_usage::add_overhead(&mut entry.usage, overhead, entry.cache_miss);
+            entry.overhead_missing = false;
+        }
+    }
+}
+
+fn median(values: &mut [u64]) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    Some(values[values.len() / 2])
 }
 
 fn resolve_missing_claude_projects(history: &[RawPrompt], conv: &mut [ConvFileResult]) {
@@ -1248,27 +1552,47 @@ fn compute_stats(
     }
 }
 
+/// Cost of one call: what the session recorded (Grok CLI 1.x), else the price-list estimate.
+pub(crate) fn event_cost(event: &UsageEntry) -> Option<f64> {
+    event
+        .recorded_cost_usd
+        .or_else(|| pricing::estimate_cost(event.agent, &event.model, event.usage))
+}
+
+/// Whether a priced call's cost rests on an approximate price (Grok Build Auto, fast calls on a
+/// model without a fast price).
+pub(crate) fn event_price_is_approximate(event: &UsageEntry) -> bool {
+    event.recorded_cost_usd.is_none() && pricing::is_approximate_price(event.agent, &event.model)
+}
+
 #[derive(Default)]
 struct UsageAggregate {
     usage: NormalizedUsage,
     messages: usize,
     cost: f64,
     unknown_tokens: u64,
+    estimated_tokens: u64,
+    approx_price_tokens: u64,
     agents: HashSet<Agent>,
 }
 
 impl UsageAggregate {
     fn add(&mut self, event: &UsageEntry, cost: Option<f64>) {
+        let tokens = event.usage.total_tokens_including_cache();
         self.usage.add_assign(event.usage);
         self.messages += 1;
         self.agents.insert(event.agent);
+        if event.estimated {
+            self.estimated_tokens = self.estimated_tokens.saturating_add(tokens);
+        }
         match cost {
-            Some(value) => self.cost += value,
-            None => {
-                self.unknown_tokens = self
-                    .unknown_tokens
-                    .saturating_add(event.usage.total_tokens_including_cache());
+            Some(value) => {
+                self.cost += value;
+                if event_price_is_approximate(event) {
+                    self.approx_price_tokens = self.approx_price_tokens.saturating_add(tokens);
+                }
             }
+            None => self.unknown_tokens = self.unknown_tokens.saturating_add(tokens),
         }
     }
 
@@ -1284,6 +1608,8 @@ impl UsageAggregate {
             est_cost_usd: self.cost,
             unknown_model_tokens: self.unknown_tokens,
             assistant_messages: self.messages,
+            estimated_tokens: self.estimated_tokens,
+            approx_price_tokens: self.approx_price_tokens,
         }
     }
 }
@@ -1402,7 +1728,7 @@ fn attribute_session_usage(
             }
             ownership.owner[index] = slot;
             ownership.subagent[index] = subagent_slot;
-            let cost = pricing::estimate_cost(event.agent, &event.model, event.usage);
+            let cost = event_cost(event);
             aggregates
                 .entry((result.agent, owner.clone()))
                 .or_default()
@@ -1444,10 +1770,7 @@ fn compute_usage(
     filter: AgentFilter,
     range: Option<(i64, i64)>,
 ) -> UsageStats {
-    let mut total = NormalizedUsage::default();
-    let mut est_cost_usd = 0.0;
-    let mut unknown_model_tokens = 0u64;
-    let mut assistant_messages = 0usize;
+    let mut total = UsageAggregate::default();
     let mut by_model: HashMap<(Agent, String), UsageAggregate> = HashMap::new();
     let mut by_day: HashMap<String, UsageAggregate> = HashMap::new();
     let mut by_project: HashMap<String, UsageAggregate> = HashMap::new();
@@ -1457,16 +1780,8 @@ fn compute_usage(
         .filter(|event| filter.includes(event.agent))
         .filter(|event| in_range(event.timestamp, range))
     {
-        let cost = pricing::estimate_cost(event.agent, &event.model, event.usage);
-        total.add_assign(event.usage);
-        assistant_messages += 1;
-        match cost {
-            Some(value) => est_cost_usd += value,
-            None => {
-                unknown_model_tokens =
-                    unknown_model_tokens.saturating_add(event.usage.total_tokens_including_cache());
-            }
-        }
+        let cost = event_cost(event);
+        total.add(event, cost);
         by_model
             .entry((event.agent, event.model.clone()))
             .or_default()
@@ -1500,6 +1815,8 @@ fn compute_usage(
             messages: aggregate.messages,
             est_cost_usd: (aggregate.unknown_tokens == 0).then_some(aggregate.cost),
             unknown_model_tokens: aggregate.unknown_tokens,
+            estimated: aggregate.estimated_tokens > 0,
+            approx_price: aggregate.approx_price_tokens > 0,
         })
         .collect();
     by_model.sort_by(
@@ -1567,16 +1884,18 @@ fn compute_usage(
     by_project.truncate(8);
 
     UsageStats {
-        uncached_input: total.uncached_input,
-        cache_read: total.cache_read,
-        cache_creation: total.cache_creation,
-        cache_creation_1h: total.cache_creation_1h,
-        output: total.output,
-        reasoning_output: total.reasoning_output,
-        total_tokens_including_cache: total.total_tokens_including_cache(),
-        est_cost_usd,
-        unknown_model_tokens,
-        assistant_messages,
+        uncached_input: total.usage.uncached_input,
+        cache_read: total.usage.cache_read,
+        cache_creation: total.usage.cache_creation,
+        cache_creation_1h: total.usage.cache_creation_1h,
+        output: total.usage.output,
+        reasoning_output: total.usage.reasoning_output,
+        total_tokens_including_cache: total.usage.total_tokens_including_cache(),
+        est_cost_usd: total.cost,
+        unknown_model_tokens: total.unknown_tokens,
+        assistant_messages: total.messages,
+        estimated_tokens: total.estimated_tokens,
+        approx_price_tokens: total.approx_price_tokens,
         by_model,
         by_day,
         by_project,
@@ -1807,6 +2126,8 @@ mod tests {
             parent_session_id: None,
             subagent_info: None,
             project_hash: None,
+            child_session_ids: Vec::new(),
+            overhead_sample: None,
             started_at,
             ended_at: started_at + 1_000,
             message_count: keys.len(),
@@ -1829,6 +2150,10 @@ mod tests {
                         reasoning_output: 0,
                     },
                     effort: None,
+                    estimated: false,
+                    overhead_missing: false,
+                    cache_miss: false,
+                    recorded_cost_usd: None,
                 })
                 .collect(),
         }

@@ -1,4 +1,4 @@
-// 设置弹窗：分别配置 Claude Code、Codex 与 Antigravity 的本地数据目录，维护索引，检查更新。
+// 设置弹窗：分别配置 Claude Code、Codex、Antigravity 与 Grok Build 的本地数据目录，维护索引，检查更新。
 
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -16,6 +16,9 @@ const EMPTY_FORM: SettingsInput = {
   claudeDataDir: "",
   codexDataDir: "",
   geminiDataDir: "",
+  grokDataDir: "",
+  cursorDataDir: "",
+  cursorAppDataDir: "",
   historyFile: "",
   projectsDir: "",
   sessionsDir: "",
@@ -105,6 +108,9 @@ export function SettingsDialog({
         claudeDataDir: data.claudeDataDir,
         codexDataDir: data.codexDataDir,
         geminiDataDir: data.geminiDataDir ?? "",
+        grokDataDir: data.grokDataDir ?? "",
+        cursorDataDir: data.cursorDataDir ?? "",
+        cursorAppDataDir: data.cursorAppDataDir ?? "",
         historyFile: data.historyFile,
         projectsDir: data.projectsDir,
         sessionsDir: data.sessionsDir,
@@ -127,6 +133,9 @@ export function SettingsDialog({
       form.claudeDataDir !== data.claudeDataDir ||
       form.codexDataDir !== data.codexDataDir ||
       form.geminiDataDir !== (data.geminiDataDir ?? "") ||
+      form.grokDataDir !== (data.grokDataDir ?? "") ||
+      form.cursorDataDir !== (data.cursorDataDir ?? "") ||
+      form.cursorAppDataDir !== (data.cursorAppDataDir ?? "") ||
       form.historyFile !== data.historyFile ||
       form.projectsDir !== data.projectsDir ||
       form.sessionsDir !== data.sessionsDir ||
@@ -268,6 +277,30 @@ export function SettingsDialog({
                   value={form.geminiDataDir}
                   placeholder={t("geminiDataDirPlaceholder")}
                   onChange={setField("geminiDataDir")}
+                />
+              </section>
+
+              <section className="space-y-3 rounded-lg border border-border p-3">
+                <h3 className="text-xs font-semibold text-foreground">
+                  {t("grokDataSource")}
+                </h3>
+                <FormField
+                  label={t("grokDataDirLabel")}
+                  value={form.grokDataDir}
+                  placeholder={t("grokDataDirPlaceholder")}
+                  onChange={setField("grokDataDir")}
+                />
+                <FormField
+                  label={t("cursorDataDirLabel")}
+                  value={form.cursorDataDir}
+                  placeholder={t("cursorDataDirPlaceholder")}
+                  onChange={setField("cursorDataDir")}
+                />
+                <FormField
+                  label={t("cursorAppDataDirLabel")}
+                  value={form.cursorAppDataDir}
+                  placeholder={t("cursorAppDataDirPlaceholder")}
+                  onChange={setField("cursorAppDataDir")}
                 />
               </section>
 
@@ -433,6 +466,28 @@ export function SettingsDialog({
                       exists={data.resolved.gemini.geminiCliSessionsExists}
                     />
                   </div>
+                  {data.resolved.grok && (
+                    <div className="space-y-2 border-t border-border pt-3">
+                      <div className="text-[11px] font-semibold text-muted">
+                        {t("grokDataSource")}
+                      </div>
+                      <ResolvedRow
+                        label={t("grokRootShort")}
+                        path={data.resolved.grok.grokRoot}
+                        exists={data.resolved.grok.grokRootExists}
+                      />
+                      <ResolvedRow
+                        label={t("cursorRootShort")}
+                        path={data.resolved.grok.cursorRoot}
+                        exists={data.resolved.grok.cursorRootExists}
+                      />
+                      <ResolvedRow
+                        label={t("desktopDbShort")}
+                        path={data.resolved.grok.desktopDb}
+                        exists={data.resolved.grok.desktopDbExists}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -52,6 +52,18 @@ pub struct UsageEntry {
     /// `None` when the record predates the field.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Estimated from the conversation (Grok Build sessions that record no usage).
+    #[serde(default)]
+    pub estimated: bool,
+    /// An estimate whose prompt still lacks the fixed overhead; the index adds it.
+    #[serde(default)]
+    pub overhead_missing: bool,
+    /// An estimate whose prompt was not read from cache.
+    #[serde(default)]
+    pub cache_miss: bool,
+    /// Cost the agent recorded for the call (Grok CLI 1.x), used instead of a price estimate.
+    #[serde(default)]
+    pub recorded_cost_usd: Option<f64>,
 }
 
 /// Who a sub-agent file is, as its records say, and the keys that tie it to the tool call that
@@ -102,6 +114,14 @@ pub struct ConvFileResult {
     /// unknown so the index can match it against known working directories.
     #[serde(default)]
     pub project_hash: Option<String>,
+    /// Grok Build desktop sessions: the sub-agent sessions this one started, so the index can
+    /// link sub-agents that do not name their parent.
+    #[serde(default)]
+    pub child_session_ids: Vec<String>,
+    /// Grok Build estimated sessions: the fixed prompt overhead (system prompt, tool
+    /// definitions) the session recorded, a sample for sessions that recorded none.
+    #[serde(default)]
+    pub overhead_sample: Option<u64>,
     pub started_at: i64,
     pub ended_at: i64,
     pub message_count: usize,
@@ -163,6 +183,28 @@ pub(crate) fn stable_hash(parts: &[&str]) -> u64 {
         }
     }
     hash
+}
+
+/// Decode `%XX` escapes in a URI path. Only two hex digits form an escape, so a `%` followed by
+/// anything else (multi-byte characters included) is kept as is; decoded bytes that are not
+/// UTF-8 become U+FFFD.
+pub(crate) fn percent_decode(text: &str) -> String {
+    let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ----------------------------- history.jsonl -----------------------------
@@ -523,6 +565,8 @@ pub fn parse_conversation_file(path: &Path) -> Option<ConvFileResult> {
         parent_session_id: None,
         subagent_info: file_is_subagent.then(|| claude_subagent_info(path)),
         project_hash: None,
+        child_session_ids: Vec::new(),
+        overhead_sample: None,
         started_at,
         ended_at,
         message_count,
@@ -626,6 +670,10 @@ fn extract_usage_entry(
         project: project.to_string(),
         usage: call.usage,
         effort: call.effort,
+        estimated: false,
+        overhead_missing: false,
+        cache_miss: false,
+        recorded_cost_usd: None,
     })
 }
 
@@ -774,6 +822,8 @@ pub fn parse_conversation_detail_with_limit(
                         effort: call.effort,
                         est_cost_usd: None,
                         attributed: true,
+                        estimated: false,
+                        approx_price: false,
                     });
                 }
             }
@@ -1273,6 +1323,22 @@ fn tool_result_text(content: Option<&serde_json::Value>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // ---------- percent_decode ----------
+
+    #[test]
+    fn percent_decode_handles_escapes_and_multibyte_text() {
+        assert_eq!(percent_decode("%2Fsrv%2Fapp%20x%E4%BD%A0"), "/srv/app x你");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%4"), "%4");
+        // A `%` right before a multi-byte character used to slice inside it and panic.
+        assert_eq!(percent_decode("/work/%a你好"), "/work/%a你好");
+        assert_eq!(percent_decode("/work/%你"), "/work/%你");
+        assert_eq!(percent_decode("/项目/%E4%BD%A0"), "/项目/你");
+        // Only hex digits form an escape; a sign is not one.
+        assert_eq!(percent_decode("%+1%-1"), "%+1%-1");
+        assert_eq!(percent_decode("%FF"), "\u{fffd}");
+    }
 
     // ---------- clean_prompt_text ----------
 

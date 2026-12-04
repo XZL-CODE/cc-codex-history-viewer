@@ -161,6 +161,8 @@ function UsageChip({ usage }: { usage: MessageUsage }) {
     output,
     t("msgUsageHitRate", { value: formatPercent(cacheHitRate(usage)) }),
   ];
+  if (usage.estimated) lines.push(t("estimatedTagTitle"));
+  if (usage.approxPrice) lines.push(t("approxPriceTagTitle"));
   if (!usage.attributed) lines.push(t("msgUsageForeignNote"));
   return (
     <span
@@ -179,6 +181,7 @@ function UsageChip({ usage }: { usage: MessageUsage }) {
           output: formatTokens(usage.output),
           cost,
         })}
+        {usage.estimated && ` · ${t("estimatedTag")}`}
         {!usage.attributed && ` · ${t("msgUsageForeign")}`}
       </span>
     </span>

@@ -6,7 +6,7 @@
 use crate::indexer::{self, AppIndex};
 use crate::models::{Agent, AgentFilter, ConversationHit, ConversationSearchResponse};
 use crate::parser;
-use crate::{antigravity_parser, codex_parser, gemini_parser};
+use crate::{antigravity_parser, codex_parser, gemini_parser, grok_parser};
 use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -144,6 +144,22 @@ pub fn search_targets(
 fn scan_file(target: &SearchTarget, query: &Query) -> (Vec<ConversationHit>, bool) {
     let mut hits = Vec::new();
     let mut capped = false;
+    if target.agent == Agent::Grok {
+        for candidate in grok_candidates(&target.path) {
+            let text = candidate.text.as_bytes();
+            if !query.prefilter.iter().all(|token| contains_ci(text, token)) {
+                continue;
+            }
+            if let Some(hit) = match_candidate(target, candidate, query) {
+                hits.push(hit);
+                if hits.len() >= PER_SESSION_LIMIT {
+                    capped = true;
+                    break;
+                }
+            }
+        }
+        return (hits, capped);
+    }
     // Codex writes some assistant messages twice (event + response item); keep the first copy.
     let mut seen: HashSet<u64> = HashSet::new();
     let mut scan_line = |line: &str| {
@@ -163,6 +179,7 @@ fn scan_file(target: &SearchTarget, query: &Query) -> (Vec<ConversationHit>, boo
             Agent::Claude => claude_candidates(&value),
             Agent::Codex => codex_candidates(&value),
             Agent::Antigravity => antigravity_candidates(&value, &target.path),
+            Agent::Grok => Vec::new(),
         };
         for candidate in candidates {
             if !seen.insert(parser::stable_hash(&[candidate.kind, &candidate.text])) {
@@ -360,6 +377,50 @@ fn claude_candidates(value: &Value) -> Vec<Candidate> {
 }
 
 // ----------------------------- Antigravity -----------------------------
+
+/// Grok Build sessions live in databases: scan the messages the detail view shows, with the
+/// same message IDs.
+fn grok_candidates(path: &Path) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    for message in grok_parser::search_messages(path) {
+        let role = if message.role == "user" {
+            "user"
+        } else {
+            "assistant"
+        };
+        for block in message.blocks {
+            let (kind, text) = match block.kind.as_str() {
+                "text" => ("text", block.text.unwrap_or_default()),
+                "thinking" => ("thinking", block.text.unwrap_or_default()),
+                "tool_use" => {
+                    let name = block
+                        .tool_name
+                        .clone()
+                        .unwrap_or_else(|| "tool".to_string());
+                    let input = match &block.tool_input {
+                        Some(Value::String(text)) => text.clone(),
+                        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    ("tool_use", format!("{name} {input}"))
+                }
+                _ => continue,
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            out.push(Candidate {
+                role,
+                kind,
+                uuid: message.uuid.clone(),
+                timestamp: message.timestamp,
+                tool_name: block.tool_name,
+                text,
+            });
+        }
+    }
+    out
+}
 
 fn antigravity_candidates(value: &Value, path: &Path) -> Vec<Candidate> {
     if antigravity_parser::is_transcript(path) {

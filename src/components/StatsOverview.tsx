@@ -130,9 +130,10 @@ export function StatsOverview({
           usage.unknownModelTokens
         )}
         sub={
-          coverage
+          (coverage
             ? t("priceCoverageSub", { value: coverage })
-            : t("priceCoverageUnavailable")
+            : t("priceCoverageUnavailable")) +
+          (usage.estimatedTokens > 0 ? ` · ${t("includesEstimates")}` : "")
         }
         tone="teal"
       />

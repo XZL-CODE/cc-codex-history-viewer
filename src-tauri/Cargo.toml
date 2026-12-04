@@ -1,6 +1,6 @@
 [package]
 name = "cc-history-viewer"
-version = "0.18.1"
+version = "0.19.0"
 description = "Local history viewer for Claude Code and OpenAI Codex"
 authors = ["xzl"]
 edition = "2021"
@@ -31,6 +31,10 @@ rayon = "1"
 sha2 = "0.10"
 # 导入 zip 包：只需 deflate（zip -r 与 Finder 压缩的默认算法）
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Grok Build 的会话正文存在 SQLite 里，只读打开；bundled 免去系统 SQLite 依赖
+rusqlite = { version = "0.32", features = ["bundled"] }
+# 旧版 Cursor CLI 按工作目录的 MD5 命名会话目录
+md-5 = "0.10"
 
 [profile.release]
 opt-level = "s"

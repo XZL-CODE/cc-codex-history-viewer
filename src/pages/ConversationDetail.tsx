@@ -38,8 +38,15 @@ import { buildSubagentCards } from "@/components/conversation/SubagentUsage";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 
-/** 在终端中继续该会话的命令；Antigravity 来源按写入它的 CLI 区分 */
-function resumeCommandFor(agent: Agent, source: string | null, sessionId: string) {
+/**
+ * 在终端中继续该会话的命令；Antigravity 与 Grok Build 来源按写入它的程序区分。
+ * Grok Build 桌面应用的会话没有命令，返回 null。
+ */
+function resumeCommandFor(
+  agent: Agent,
+  source: string | null,
+  sessionId: string
+): string | null {
   switch (agent) {
     case "codex":
       return `codex resume ${sessionId}`;
@@ -47,6 +54,10 @@ function resumeCommandFor(agent: Agent, source: string | null, sessionId: string
       return source === "gemini-cli"
         ? `gemini --resume ${sessionId}`
         : `agy --conversation ${sessionId}`;
+    case "grok":
+      if (source === "grok-tui" || source === "grok-cli") return `grok --resume ${sessionId}`;
+      if (source === "cursor-cli") return `cursor-agent --resume ${sessionId}`;
+      return null;
     default:
       return `claude --resume ${sessionId}`;
   }
@@ -113,13 +124,14 @@ export function ConversationDetail() {
     }
   };
 
-  // 在终端中恢复该会话的命令
-  const resumeCommand = data
-    ? [
-        data.project ? `cd "${data.project}" && ` : "",
-        resumeCommandFor(data.agent, data.source, data.sessionId),
-      ].join("")
-    : "";
+  // 在终端中恢复该会话的命令；没有命令的会话不显示按钮
+  const resumeBase = data
+    ? resumeCommandFor(data.agent, data.source, data.sessionId)
+    : null;
+  const resumeCommand =
+    data && resumeBase
+      ? [data.project ? `cd "${data.project}" && ` : "", resumeBase].join("")
+      : "";
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-6">
@@ -156,19 +168,21 @@ export function ConversationDetail() {
                   {t("conversationDetailTitle")}
                 </h1>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => copy(resumeCommand)}
-                    title={resumeCommand}
-                  >
-                    {copied ? (
-                      <Check size={13} className="text-success" />
-                    ) : (
-                      <Terminal size={13} />
-                    )}
-                    {copied ? t("copied") : t("copyResumeCommand")}
-                  </Button>
+                  {resumeCommand && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => copy(resumeCommand)}
+                      title={resumeCommand}
+                    >
+                      {copied ? (
+                        <Check size={13} className="text-success" />
+                      ) : (
+                        <Terminal size={13} />
+                      )}
+                      {copied ? t("copied") : t("copyResumeCommand")}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"

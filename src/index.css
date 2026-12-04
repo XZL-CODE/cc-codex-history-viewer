@@ -18,6 +18,8 @@
   --warning: #d98324;
   /* Antigravity 来源的标识色（Claude Code 用 warning，Codex 用 success） */
   --info: #1a73e8;
+  /* Grok Build 来源的标识色 */
+  --grok: #c0307a;
   --code-bg: #f6f7f9;
   --hl-comment: #6e7781;
   --hl-keyword: #cf222e;
@@ -53,6 +55,7 @@
   --success: #3dd68c;
   --warning: #f0a44a;
   --info: #8ab4f8;
+  --grok: #f07ab4;
   --code-bg: #0f1014;
   --hl-comment: #8b949e;
   --hl-keyword: #ff7b72;
@@ -93,6 +96,7 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-info: var(--info);
+  --color-grok: var(--grok);
 }
 
 * {

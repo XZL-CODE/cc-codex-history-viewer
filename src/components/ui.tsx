@@ -110,6 +110,7 @@ type BadgeTone =
   | "success"
   | "warning"
   | "info"
+  | "grok"
   | "outline";
 
 const badgeTones: Record<BadgeTone, string> = {
@@ -119,6 +120,7 @@ const badgeTones: Record<BadgeTone, string> = {
   success: "bg-success/15 text-success",
   warning: "bg-warning/15 text-warning",
   info: "bg-info/15 text-info",
+  grok: "bg-grok/15 text-grok",
   outline: "border border-border text-muted",
 };
 

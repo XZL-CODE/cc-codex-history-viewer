@@ -546,6 +546,10 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
                             project: project.clone().unwrap_or_default(),
                             usage,
                             effort: None,
+                            estimated: false,
+                            overhead_missing: false,
+                            cache_miss: false,
+                            recorded_cost_usd: None,
                         });
                         MessageUsage {
                             call_key: dedup_key,
@@ -554,6 +558,8 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
                             effort: None,
                             est_cost_usd: None,
                             attributed: true,
+                            estimated: false,
+                            approx_price: false,
                         }
                     });
                 if detail.is_none() {
@@ -636,6 +642,8 @@ fn parse(path: &Path, detail: Option<BlockLimit>) -> Option<(ConvFileResult, Vec
         path: path.to_path_buf(),
         session_id,
         project_hash: if project.is_none() { hash } else { None },
+        child_session_ids: Vec::new(),
+        overhead_sample: None,
         project,
         git_branch: None,
         version: None,
