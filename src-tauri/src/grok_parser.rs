@@ -397,31 +397,12 @@ fn cwd_of_directory(directory: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
-    let decoded = percent_decode(&name);
+    let decoded = parser::percent_decode(&name);
     if decoded.contains('/') || decoded.contains('\\') {
         decoded
     } else {
         String::new()
     }
-}
-
-fn percent_decode(text: &str) -> String {
-    let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
-                out.push(high * 16 + low);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
 }
 
 /// RFC 3339 text, or epoch seconds / milliseconds.
@@ -2231,8 +2212,6 @@ mod tests {
             slug_key("/Users/me/My Project")
         );
         assert_eq!(cursor_cli_hash(""), "d41d8cd98f00b204e9800998ecf8427e");
-        assert_eq!(percent_decode("%2Fsrv%2Fapp%20x%E4%BD%A0"), "/srv/app x你");
-        assert_eq!(percent_decode("100%"), "100%");
     }
 
     #[test]

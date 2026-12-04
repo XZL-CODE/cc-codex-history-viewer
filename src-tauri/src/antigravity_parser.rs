@@ -92,7 +92,7 @@ pub(crate) fn workspace_path(raw: &str) -> String {
     let Some(rest) = raw.strip_prefix("file://") else {
         return raw.trim_end_matches('/').to_string();
     };
-    let decoded = percent_decode(rest);
+    let decoded = parser::percent_decode(rest);
     // file:///C:/work → C:/work
     let bytes = decoded.as_bytes();
     let path = if bytes.len() > 2 && bytes[0] == b'/' && bytes[2] == b':' {
@@ -106,25 +106,6 @@ pub(crate) fn workspace_path(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let hex = &text[index + 1..index + 3];
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
 }
 
 // ----------------------------- Transcript steps -----------------------------
@@ -608,5 +589,25 @@ pub fn parse_detail_with_limit(path: &Path, block_limit: BlockLimit) -> Option<C
         parse_transcript_detail_with_limit(path, block_limit)
     } else {
         crate::gemini_parser::parse_session_detail_with_limit(path, block_limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_path;
+
+    #[test]
+    fn workspace_uris_decode_without_splitting_characters() {
+        assert_eq!(workspace_path("file:///C:/work/"), "C:/work");
+        assert_eq!(workspace_path("/home/me/app/"), "/home/me/app");
+        assert_eq!(
+            workspace_path("file:///Users/me/%E9%A1%B9%E7%9B%AE%20x"),
+            "/Users/me/项目 x"
+        );
+        // A literal `%` before a non-ASCII name stays as it is instead of panicking.
+        assert_eq!(
+            workspace_path("file:///Users/me/%a项目"),
+            "/Users/me/%a项目"
+        );
     }
 }

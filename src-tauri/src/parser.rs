@@ -185,6 +185,28 @@ pub(crate) fn stable_hash(parts: &[&str]) -> u64 {
     hash
 }
 
+/// Decode `%XX` escapes in a URI path. Only two hex digits form an escape, so a `%` followed by
+/// anything else (multi-byte characters included) is kept as is; decoded bytes that are not
+/// UTF-8 become U+FFFD.
+pub(crate) fn percent_decode(text: &str) -> String {
+    let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 // ----------------------------- history.jsonl -----------------------------
 
 #[derive(Deserialize)]
@@ -1301,6 +1323,22 @@ fn tool_result_text(content: Option<&serde_json::Value>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // ---------- percent_decode ----------
+
+    #[test]
+    fn percent_decode_handles_escapes_and_multibyte_text() {
+        assert_eq!(percent_decode("%2Fsrv%2Fapp%20x%E4%BD%A0"), "/srv/app x你");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%4"), "%4");
+        // A `%` right before a multi-byte character used to slice inside it and panic.
+        assert_eq!(percent_decode("/work/%a你好"), "/work/%a你好");
+        assert_eq!(percent_decode("/work/%你"), "/work/%你");
+        assert_eq!(percent_decode("/项目/%E4%BD%A0"), "/项目/你");
+        // Only hex digits form an escape; a sign is not one.
+        assert_eq!(percent_decode("%+1%-1"), "%+1%-1");
+        assert_eq!(percent_decode("%FF"), "\u{fffd}");
+    }
 
     // ---------- clean_prompt_text ----------
 
