@@ -2071,17 +2071,17 @@ fn session_usage(
         .items
         .iter()
         .enumerate()
-        .filter_map(|(index, item)| match item {
-            Item::User { text, context, .. } => Some(Step::User {
+        .map(|(index, item)| match item {
+            Item::User { text, context, .. } => Step::User {
                 tokens: session.scale.tokens(text),
                 context: *context,
-            }),
-            Item::Context { text } => Some(Step::Input {
+            },
+            Item::Context { text } => Step::Input {
                 tokens: session.scale.tokens(text),
-            }),
-            Item::ToolResult { text, .. } => Some(Step::Input {
+            },
+            Item::ToolResult { text, .. } => Step::Input {
                 tokens: session.scale.tokens(text),
-            }),
+            },
             Item::Assistant {
                 timestamp,
                 model,
@@ -2089,7 +2089,7 @@ fn session_usage(
                 group,
                 parts,
                 ..
-            } => Some(Step::Output {
+            } => Step::Output {
                 tokens: parts
                     .iter()
                     .map(|part| part_tokens(part, session.scale))
@@ -2107,7 +2107,7 @@ fn session_usage(
                 timestamp: *timestamp,
                 group: group.clone(),
                 message: message_of_item[index].unwrap_or(usize::MAX),
-            }),
+            },
         })
         .collect();
     let has_write = |model: &str| pricing::has_cache_write_rate(Agent::Grok, model);

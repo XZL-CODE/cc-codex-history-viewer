@@ -19,6 +19,8 @@ const DEDUP_WINDOW_MS: i64 = 5 * 60 * 1000;
 const CACHE_VERSION: u32 = 10;
 /// Desktop sessions parsed over one database connection.
 const DESKTOP_BATCH: usize = 64;
+/// A desktop session waiting to be parsed: cache key, fingerprint, composer ID.
+type DesktopSession = (String, FileFingerprint, String);
 
 pub struct AppIndex {
     pub prompts: Vec<PromptEntry>,
@@ -425,7 +427,7 @@ fn parse_files_parallel(
     };
 
     let mut files = Vec::new();
-    let mut desktop: HashMap<PathBuf, Vec<(String, FileFingerprint, String)>> = HashMap::new();
+    let mut desktop: HashMap<PathBuf, Vec<DesktopSession>> = HashMap::new();
     for (key, fingerprint, spec) in items {
         match (spec.agent, grok_parser::desktop_session(&spec.path)) {
             (Agent::Grok, Some((db, id))) => {
@@ -434,7 +436,7 @@ fn parse_files_parallel(
             _ => files.push((key, fingerprint, spec)),
         }
     }
-    let batches: Vec<(PathBuf, Vec<(String, FileFingerprint, String)>)> = desktop
+    let batches: Vec<(PathBuf, Vec<DesktopSession>)> = desktop
         .into_iter()
         .flat_map(|(db, sessions)| {
             sessions
@@ -787,7 +789,7 @@ fn resolve_grok_sessions(
             result.project = workspaces.get(&result.session_id).cloned();
         }
     }
-    if conv.iter().any(|result| missing(result)) {
+    if conv.iter().any(missing) {
         let known: HashSet<String> = history
             .iter()
             .map(|prompt| prompt.project.clone())

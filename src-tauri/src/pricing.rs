@@ -128,13 +128,16 @@ const GEMINI_RATES: &[Rate] = &[
     gemini("gemini-3.8-flash", 1.5, 0.15, 7.5),
 ];
 
+/// A Grok Build price row: (model, fast, input, cache write, cache read, output).
+type GrokRow = (&'static str, bool, f64, Option<f64>, f64, f64);
+
 /// Grok Build's own per-million-token prices, from the "Models & pricing" page of the Grok
 /// Build docs (<https://docs.grok.com/build/agents-window/models-and-pricing>, read
 /// 2026-12-03; the page carries no date). Each row is (model, fast, input, cache write, cache
 /// read, output); the page's `(Fast)` rows are `fast = true`. A cache write of `None` means the
 /// page lists none, and such writes are billed as input. Teams' Grok Build Token Rate, the
 /// data-residency uplift and legacy Max Mode are not included.
-const GROK_BUILD_RATES: &[(&str, bool, f64, Option<f64>, f64, f64)] = &[
+const GROK_BUILD_RATES: &[GrokRow] = &[
     // Included models.
     ("composer-2.5", false, 0.5, None, 0.2, 2.5),
     ("composer-2.5", true, 3.0, None, 0.5, 15.0),
@@ -386,7 +389,7 @@ fn grok_model(raw: &str) -> GrokModel {
     GrokModel { name, fast }
 }
 
-fn grok_rate(row: &(&'static str, bool, f64, Option<f64>, f64, f64)) -> Rate {
+fn grok_rate(row: &GrokRow) -> Rate {
     let (model, _, input, cache_write, cached_input, output) = *row;
     Rate {
         model,
